@@ -77,7 +77,7 @@ CLI：`node bin/cli.mjs login | list | status | probe | claim | captcha`。
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) | 每个版本修了什么、**每条约束「为什么不能改回去」** |
 | [docs/host-contract.md](docs/host-contract.md) | DSH 宿主契约：inject、适配器三处直接调用、`BlockAssembler` chunk 形状、schemastery、无损 JSON、`webServer` 可选注入——每条都会让插件「看起来加载了、其实不工作」 |
-| [docs/upstream-protocol.md](docs/upstream-protocol.md) | 上游协议硬约束：3012 准入（身份块）、错误码语义、200 包业务错误、活动发现与版本门控、18 个转发头对齐、领取纪律 |
+| [docs/upstream-protocol.md](docs/upstream-protocol.md) | 上游协议硬约束：3012 准入（身份块须为当前官方原文）、错误码语义、200 包业务错误与静默确认、活动发现与推理版本门控、18 个转发头对齐、领取纪律 |
 | [docs/local-endpoints.md](docs/local-endpoints.md) | 本地 OpenAI / Anthropic 端点：配置、分发 key 鉴权（0.9.5 起唯一鉴权路径）、OpenAI 协议陷阱（null 分片、孤儿 tool 配对、流式 finish 门禁） |
 | [docs/channels.md](docs/channels.md) | 双通道架构：免费 / coding-plan，换 key 三步、3012 风控与自动切换（分支 `feature/coding-plan-channel`） |
 
@@ -86,7 +86,7 @@ CLI：`node bin/cli.mjs login | list | status | probe | claim | captcha`。
 | 项目 | 采纳了什么 |
 |---|---|
 | [bonus-plan-4-open-zcode](https://gitee.com/iJetLi/bonus-plan-4-open-zcode) | 协议事实的原始出处：端点、错误码语义、captcha 时序、身份块是 3012 判据 |
-| [zai-org/ZCode](https://github.com/zai-org/ZCode) | **官方身份块文本**（Apache-2.0，`identity.ts` 逐字） |
+| [zai-org/ZCode](https://github.com/zai-org/ZCode) | 身份块的 Apache-2.0 出处（`identity.ts`）。现行准入原文以 `lib/anthropic-body.js` 为准，见协议文档 |
 | [deepseek-harness-codearts](https://gitee.com/iJetLi/deepseek-harness-codearts) | **官方端点与风控对策**：版本门控、双来源活动发现、coding-plan 通道（biz API 换 key）、18 个转发头对齐官方抓包、OpenAI 网关的协议陷阱清单 |
 
 ## 许可
