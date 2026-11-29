@@ -42,6 +42,25 @@
   该分支此前**从不赋值**，终态落到 `lastSwitchReason === 'none'` → `quota`，
   被宿主硬编码成「当前请求的额度已用尽」。
 
+### 网关与分发 key（同版附带）
+
+- **修复 Chatbox 每次对话 502**（`openai-gateway.js`）：`planClient.call` 交出的是
+  上游 SSE 事件（`{event, data}`），网关原先把 SSE 原样送进 OpenAI 折叠器，
+  认不出 `finish` → 客户端收到 `upstream stream ended before finish`。
+  宿主对话走 adapter 里的翻译器，网关此前漏了这一步；现在同样用
+  `AnthropicStreamTranslator` 译成 DSH chunk 后再折叠。
+- `/v1/models` 兼容尾斜杠、`/models`、baseURL 已带 `/v1` 再拼一次的路径；
+  新增 `GET /v1/models/{id}`。模型条目补 `permission` / `root` / 非 0 `created`，
+  缺这些字段时 Chatbox 一类客户端会把 200 响应当成空列表丢掉。
+- **分发 key 新签发格式 `sk-` + 48 位 hex**（`distribution-keys.js`）：
+  OpenAI 客户端普遍只认 `sk-` 前缀，且会拒掉 token 里的 `_` / `-` 字符。
+  **已发出的 `zsp-` key 仍按原文鉴权**，不做改写迁移。
+- **OpenAI 网关可选监听局域网**：面板「开发：局域网」开关 /
+  `config.openaiGateway.lan`（默认 `false` 只绑 `127.0.0.1`，写入后随重启生效，
+  监听 `0.0.0.0`）。分发 key 鉴权不变，不因监听面放宽而放开。
+- 登录发起失败从裸抛改为 `502` + 记录（只记授权地址的站点与路径，
+  query 里的 state 不进日志）；轮询 404 留痕；状态工具注册失败降级为 warn。
+
 ### ⚠ 不要改回去
 
 - **不要把版本下限调低。** 低版本不是「兼容性更好」，是**必然静默丢弃**。
