@@ -492,3 +492,54 @@ test('HTTP: 预检不再回 Access-Control-Allow-Origin', async () => {
     await gateway.close()
   }
 })
+
+/**
+ * planClient 交出的是上游 SSE，不是 DSH chunk。不翻译的话折叠器看不到 finish，
+ * Chatbox 收到的就是 502 upstream stream ended before finish。
+ */
+test('HTTP: 上游 SSE 翻译成 chat.completion', async () => {
+  const { startOpenAiGateway } = await import('../lib/openai-gateway.js')
+  const key = `sk-${'ab'.repeat(24)}`
+  const ev = (type, payload) => ({ event: type, data: { type, ...payload } })
+  const head = [
+    ev('message_start', { message: { model: 'GLM-5.3-Flash', usage: { input_tokens: 3 } } }),
+    ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+    ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '好' } }),
+  ]
+  const rest = [
+    ev('content_block_stop', { index: 0 }),
+    ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }),
+    ev('message_stop', {}),
+  ]
+  let cursor = 0
+  const gateway = await startOpenAiGateway({
+    port: 0,
+    models: async () => [{ id: 'GLM-5.3-Flash' }],
+    log: () => {},
+    planClient: {
+      call: async () => ({
+        head,
+        decoder: {
+          async read() {
+            if (cursor >= rest.length) return { done: true }
+            return { done: false, value: rest[cursor++] }
+          },
+        },
+      }),
+    },
+    findDistributionKey: (presented) => (presented === key ? { token: key, enabled: true, usage: {} } : undefined),
+  })
+  try {
+    const response = await fetch(`${gateway.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GLM-5.3-Flash', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(response.status, 200)
+    const payload = await response.json()
+    assert.equal(payload.choices[0].message.content, '好')
+    assert.equal(payload.choices[0].finish_reason, 'stop')
+  } finally {
+    await gateway.close()
+  }
+})
