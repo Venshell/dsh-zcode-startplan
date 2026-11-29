@@ -427,16 +427,35 @@ window.__ModuleLoader__.load({
     function OpenAiGatewaySection(props) {
       const { gateway, busy, onChanged } = props
       const [toggling, setToggling] = useState(false)
+      const [lanToggling, setLanToggling] = useState(false)
+      const [rowError, setRowError] = useState(undefined)
       if (gateway === undefined) return null
       const effectiveOn = gateway.running === true
+      const lanSaved = gateway.lanInSettings === true
+      const lanBound = gateway.lan === true
 
       const toggle = async () => {
         setToggling(true)
+        setRowError(undefined)
         try {
           await api('/openai-gateway', { enabled: gateway.enabledInSettings !== true })
           if (typeof onChanged === 'function') await onChanged()
+        } catch (error) {
+          setRowError(error instanceof Error ? error.message : String(error))
         } finally {
           setToggling(false)
+        }
+      }
+      const toggleLan = async () => {
+        setLanToggling(true)
+        setRowError(undefined)
+        try {
+          await api('/openai-gateway', { lan: !lanSaved })
+          if (typeof onChanged === 'function') await onChanged()
+        } catch (error) {
+          setRowError(error instanceof Error ? error.message : String(error))
+        } finally {
+          setLanToggling(false)
         }
       }
 
@@ -459,6 +478,33 @@ window.__ModuleLoader__.load({
             h(Toggle, { checked: gateway.enabledInSettings === true, disabled: busy || toggling, onChange: () => void toggle() }),
           ),
         ),
+        h(
+          'div',
+          { className: 'zsp-row' },
+          h('span', { className: 'zsp-name' }, '开发：局域网'),
+          h(
+            'span',
+            { className: 'zsp-muted', style: { flex: '1 1 auto', minWidth: 0 } },
+            lanBound
+              ? '已监听 0.0.0.0，用本机局域网 IP 访问。仍要分发 key。'
+              : lanSaved
+                ? '已打开。重启宿主后才会改成监听 0.0.0.0。'
+                : '关闭。只允许本机 127.0.0.1。',
+          ),
+          h(
+            'span',
+            { className: 'zsp-toggle-row' },
+            h(Toggle, {
+              checked: lanSaved,
+              disabled: busy || lanToggling,
+              label: '开发：允许局域网访问 OpenAI 端点',
+              onChange: () => void toggleLan(),
+            }),
+          ),
+        ),
+        rowError
+          ? h('div', { className: 'zsp-error' }, rowError)
+          : null,
       )
     }
 
@@ -2163,6 +2209,21 @@ window.__ModuleLoader__.load({
       const load = useCallback(async () => {
         try {
           const summary = await api('/summary')
+          /** 局域网开关不在 summary 的旧字段里，单独合并，避免拨盘被刷回关闭。 */
+          try {
+            const live = await api('/openai-gateway')
+            if (summary?.openAiGateway && live?.ok === true) {
+              summary.openAiGateway = {
+                ...summary.openAiGateway,
+                enabledInSettings: live.enabledInSettings === true,
+                lan: live.lan === true,
+                lanInSettings: live.lanInSettings === true,
+                restartRequired: live.restartRequired === true,
+              }
+            }
+          } catch {
+            // 网关状态接口失败时保留 summary 里已有的字段。
+          }
           setData(summary)
           /** 分发 key 列表（脱敏形态）单独拉（summary 不带它，见 manage-routes 注释）。 */
           void fetch(`${API}/distribution-keys`).then(async (r) => {
