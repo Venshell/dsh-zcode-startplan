@@ -5,17 +5,23 @@ README 只留清单，本文记录每条的**症状、机制与本插件的处�
 
 ## 3012 准入：身份块与日期块
 
+推理端点有**两道独立闸门**，必须同时满足才真正处理请求（1.0.6，issue #9 / PR #10，见 CHANGELOG）。身份文本对不上是 `405`（CHANGELOG 把少 1 字符、改 1 字符、前置垃圾记为 `405 + 3012`）；版本过低**不是** 3012，是后文的「200 + 静默确认」。只补其中一道仍然不通。
+
 | 现象 | 后果 | 本插件的处理 |
 |---|---|---|
-| `system` 不以**官方身份块**开头 | `3012 unusual activity`，**有账号冷却惩罚**（30 分钟；24h 内第 3 次起 24 小时；5 次停用） | `lib/anthropic-body.js` 逐字复刻 cliPrefix + stable 段，调用方 system 并入尾块（仍在身份块之后） |
+| `system` 不是**当前官方原文**的逐字节（少 1 个尾字符、中间改 1 字符、前置垃圾；3.x 旧文案与块间插入见下表） | `405 + 3012 unusual activity`，**有账号冷却惩罚**（30 分钟；24h 内第 3 次起 24 小时；5 次停用） | `lib/anthropic-body.js`：block[0] **只放** 35 字符 `You are ZCode, an interactive agent`；block[1] 以 1229 字符 stable 段开头，再接 `# Environment` 与调用方 system。判据是逐字节，**不要**改成「以前缀开头」或允许近似 |
 | `system` **数组超过 3 块**（issue #7 实测） | 同上（`405 + 3012`），第 4 块无论内容必挂 | 只发 **2 块**（cliPrefix / 合并尾块）给外部包装器留 1 块余量；`clampSystemBlocks` 在 `buildUpstreamBody` 出口兜底裁剪 |
 | `system` 传单个长字符串而非块数组 | 同上（3012） | 始终发块数组 |
 | 首轮 user 消息缺 `<system-reminder>` 日期块 | 同上（3012） | 幂等插入到**内容数组**最前面 |
 
-身份块文本出处：开源 [ZCode](https://github.com/zai-org/ZCode) 的
-`identity.ts`（Apache-2.0，逐字）。**上游策略与身份块结构强耦合**：官方客户端
-升级后若改了结构，需同步 `lib/anthropic-body.js`，否则重新出现 3012 ——
-**不要为调试反复触发 3012**。
+身份块的许可证出处仍是开源 [ZCode](https://github.com/zai-org/ZCode) 的
+`identity.ts`（Apache-2.0）。0.5.3 记录的「与 `identity.ts` 逐字一致」对的是
+**3.x** intro：42 字符 `You are ZCode, an interactive coding agent`。
+1.0.6 起准入文本换成**当前官方原文**（CHANGELOG：3.x → 4.0.0 已变）。身份消融里这句旧文案是 405。
+1.0.5 两道一起踩中（旧文案，并且推理版本停在 `3.14.3`）时，实测是静默确认，不是 405。
+`assemble.js` 挂载时只用 `fetchLatestClientVersion()` 把**版本下限**抬到官方最新，
+**身份文本不会跟着改**，要人工同步 `OFFICIAL_CLI_PREFIX` / `OFFICIAL_STABLE_SECTIONS`。
+官方发版后若突然大面积 3012，先比对这两个常量，**不要为调试反复触发 3012**。
 
 ### 3012 的消融矩阵与「请求形状指纹」（issue #6 第六节，2026-11-16 实测）
 
@@ -24,13 +30,31 @@ README 只留清单，本文记录每条的**症状、机制与本插件的处�
 | 请求形状 | 结果 |
 |---|---|
 | 无 system / 手写 fetch（无身份块） | `405 + 3012 unusual activity`（响应头带阿里云 ESA 风控 cookie） |
-| 只有 cliPrefix（`You are ZCode…` 42 字符） | 3012 |
-| cliPrefix + stable 段 | 200，全链路通过 |
+| 只有当时的 cliPrefix（`You are ZCode, an interactive coding agent`，42 字符） | 3012 |
+| 当时的 cliPrefix + 当时的 stable 段 | 200（**只对 2026-11-16 的 3.x 原文**。1.0.6 起这组旧文案不再通过，见下） |
 | **4 块（任意第 4 块，issue #7 实测）** | `405 + 3012` ← 上游对 system 数组长度的硬上限是 3 |
 | 2 块（issue #7 修后形态） | 200 |
 
+上一表里「cliPrefix + stable 即 200」描述的是**当时的官方原文**。1.0.6
+（issue #9 / PR #10，CHANGELOG）把身份闸门收成「逐字节等于**当前**官方原文」，
+旧的 42 字符 intro 不能再当成通过条件。
+
+| 形状（S0 = 现行 cliPrefix，S1 = 现行 stable 段） | 结果 |
+|---|---|
+| `[S0, S1]` | 200 |
+| `[S0, S1 + 尾巴]` | 200（尾部追加无害。本插件把 `# Environment` 和调用方 system 接在 stable 段后面） |
+| S1 少 1 个尾字符、中间改 1 个字符、前置垃圾 | `405 + 3012`（CHANGELOG 1.0.6） |
+| `[S0, 垃圾, S1]`、3.x 旧文案（含上面那条 42 字符 intro） | 405（`lib/anthropic-body.js` 里随 1.0.6 写下的消融；不要把旧 intro 换回去） |
+
+现行原文在 `lib/anthropic-body.js`：`OFFICIAL_CLI_PREFIX` 是 35 字符
+`You are ZCode, an interactive agent`，`OFFICIAL_STABLE_SECTIONS` 是 1229 字符。
+`cache_control` 打在官方块上不影响这道闸门。
+
+⚠ **不要改回去**：不要只检查前缀，不要允许近似，不要把 intro 换回
+`…interactive coding agent`。少 1 个字符就是 `405 + 3012`。
+
 结论：**3012 首先是请求形状指纹问题，不只是账号/频率问题**——风控在请求体里
-找的是「官方客户端的结构性特征」（身份块结构 + 日期块 + tools 断点这套组合），
+找的是「官方客户端的结构性特征」（**当前**身份原文 + 日期块 + tools 断点这套组合），
 缺失或形状不对就拦，与该账号是否被标记过无关。这解释了两类历史现象：
 
 1. 「账号明明正常，某些入口却全被拦」：被拦的入口少了身份块（历史上：绕过
@@ -83,7 +107,7 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 | `TIMEOUT` | 首内容超时 / 流内静默（`HEAD_TIMEOUT_CODE`） | 可重试 | ✅ 是 |
 | `AUTH` | `401` / `1002` / 凭据不可用 | 不重试 | ❌ 否 |
 | `CAPTCHA_FAILED` | captcha 产出或校验失败 | 不重试 | ❌ 否 |
-| `PROVIDER_ERROR` | 网络 / 5xx / 其它 | 可重试 | ❌ 否 |
+| `PROVIDER_ERROR` | 网络 / 5xx / 其它；**以及** 64 字节静默确认（版本闸门，1.0.6，**不是额度**） | 可重试 | ❌ 否 |
 
 ⚠ **历史事故**：3012 曾抛 `RATE_LIMIT`，导致界面上一边写「请勿连续重试」、
 另一边宿主已经重试到 `3/5`（issue #3）。`RISK_BLOCKED` 就是为此新增的独立码。
@@ -114,9 +138,29 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 ## 200 里包裹业务错误
 
 本渠道实测会返回 `HTTP 200 + application/json + {"code":1005,...}`，
-以及「200 但零内容」。直接透传的后果：错误码被当成空响应丢掉、账号被反复使用、
+以及「200 但零内容」。`code !== 0` 才是业务错误。直接透传的后果：错误码被当成空响应丢掉、账号被反复使用、
 用户看到空回答。`lib/sse.js` 先读首帧识别 `{code,msg}` / `{type:error}` / 裸 `{error}`，
-按错误表处置后再决定换号或报错。
+按错误表处置后再决定换号或报错。`code: 0` **不是**错误，`extractUpstreamError` 会放过它。
+
+### 静默确认不是额度用尽（1.0.6，issue #9 / PR #10）
+
+官方 system 块齐备、但 `x-zcode-app-version` 低于 `3.19.0` 时，上游不报错，
+回的是 **HTTP 200 + 恰好 64 字节** `{"code":0,"msg":"","logid":"…"}`：
+请求被收下，然后什么都不做。CHANGELOG 1.0.6 记录的消融：`3.14.3` / `3.18.2`
+得到这份空体，`3.19.0` / `4.0.0` 才是 `200 text/event-stream`。
+
+`sse.js` 的 `isSilentAck()` 按形状把它从「零内容」里分开：`code === 0`，且没有
+`data` / `result` / `content` / `choices` / `output`。识别不靠「是不是 64 字节」这一刀。
+`plan-client` 看到 `silentDrop` 就**不打额度标记、不换号**（换号同样静默），
+直接抛 `PROVIDER_ERROR`，并说明要查版本下限和官方身份块。
+
+⚠ **不要把 `silentDrop` 并回零内容分支。** 零内容会进观察窗，窗口内第二次升级成当日硬标记。
+静默确认走那条路，面板余额和「额度已用尽」会永远对不上——那就是这个 bug 的形态。
+
+真正的「200 但零内容」（不是静默确认）仍走观察窗 / 换号。该分支必须把
+`lastSwitchReason` 设成 `'timeout'`（issue #9）：1.0.6 之前这里**从不赋值**，
+终态落到 `'none'`，再被当成 `quota`，宿主写成「当前请求的额度已用尽」。
+零内容不证明额度用尽；真用尽走 `code: 1005`。
 
 ## 图片与模型能力
 
@@ -137,8 +181,9 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 |---|---|---|
 | 领取前不补活跃上报 | `preview` 恒为空 → 永远"没得领" | 每次查 preview 前先发 `app_launch` + `app_daily_active` |
 | 靠 `/billing/preview` 探测活动 | 1024 这类活动**只在 marketing/touch 里**（preview 恒空，与「没活动」同形） | 双来源合并（0.8.0） |
-| marketing/claim 用旧版本号 | `1004 no permission` / 投放恒空（`3.14.3` 实测） | 版本门控：`X-ZCode-App-Version` ≥ **官方当前版本**；**推理路径不抬**（3012 消融矩阵在 3.14.3 取的） |
-| **版本门控下限是动态的** | 钉死常量会随官方发版静默过期（`3.14.3`→`3.16.3`→`3.17.2` 已两次） | 启动时从 `https://zcode.z.ai/` 首页 HTML 的 `releases/<x.y.z>/` 取最高版本抬高下限（`lib/version-probe.js`，只抬不降） |
+| marketing/claim 用低于门控的版本号 | `1004 no permission` / 投放恒空（`3.14.3` 实测，0.8.0） | 这两条路径走 `zcodeVersionGatedAppVersion`（凭据版本与下限取较大者）。凭据里的 `app_version` 本身不改写 |
+| **推理端点版本低于 `3.19.0`**（1.0.6 修正） | 官方 system 块齐备时：`3.14.3` / `3.18.2` → HTTP 200 + 恰好 64 字节静默确认；`3.19.0` / `4.0.0` → `200 text/event-stream`。旧结论「推理路径不抬、3.14.3 可用」**作废**：那是在**没有官方 system 块**时取的，3012 把版本闸门盖住了（issue #9 / PR #10 / CHANGELOG 1.0.6）。CHANGELOG 0.8.0 的「推理必须不抬」是当时的记录，不再当现行约束 | 推理请求同样传 `appVersion: zcodeVersionGatedAppVersion(credential)`（`lib/plan-client.js`）。编译期下限 `ZCODE_VERSION_GATED_MIN_APP_VERSION` = `3.19.0`。**不要把下限调低，也不要再写成「推理路径不抬」** |
+| **版本门控下限是动态的** | 钉死常量会过期。营销侧已记录的抬升是 `3.14.3`→`3.16.3`→`3.17.2`。1.0.6 把编译期下限改为 `3.19.0`，依据是上面的**推理**消融，不是一轮新的营销测量 | 启动时从 `https://zcode.z.ai/` 首页 HTML 的 `releases/<x.y.z>/` 取最高版本抬高下限（`lib/version-probe.js`，**只抬不降**）。身份文本不在这次探测里更新 |
 | plan 元数据只读按钮路径 | 投放改版后静默失效（少报额度、不发回执） | 递归扫描投送物（深度上限 8）——元数据镜像在 background.args / success_popup.hero.args 等多处 |
 | `grant_units` 只取第一条 | 1024 活动两条 entitlement（3 亿+2 亿），**少报 2 亿** | 按 unit_type 求和（不同单位不混加） |
 | 把插件派生的 `balance.pending` 当上游字段 | 上游 `billing/balance` **没有**顶层 `pending`；那是 `fetchBalance` 从 entitlements 算出的 | 领取记录只读 `data.plans[]`；「待生效」= `entitlements[].effective_at`（**秒**）> `server_time`（秒） |
@@ -162,7 +207,10 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 `x-session-id` / `x-zcode-session-type` / `x-request-id` / `x-zcode-trace-id`。
 
 - 2026-10-23 上游升级 3.16.3 后 `405 + unusual activity` 在**所有**插件请求上稳定出现
-  （跨账号、跨会话），官方客户端同账号同网络正常 ⇒ 头的形状是首要指纹
+  （跨账号、跨会话），官方客户端同账号同网络正常 ⇒ 当时把缺头当成首要指纹。
+  1.0.6 的消融另有结论，别再为「200 零内容 / 静默确认」去试这些头：
+  `x-zcode-query-source`、`anthropic-beta`、`metadata.user_id`、TLS 指纹都不是闸门
+  （issue #9 / PR #10 / CHANGELOG 1.0.6）。18 头对齐仍然保留，它不是这次的根因
 - `X-Session-Id` **每账号一个、进程内稳定**（⚠ 不能做成模块级常量：那会让池里所有账号
   共用一个 session id，上游可把多账号轮换关联成「同一会话」—— 没有任何真实客户端
   会产出这种关联）
