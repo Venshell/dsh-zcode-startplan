@@ -262,12 +262,14 @@ window.__ModuleLoader__.load({
     function formatReset(resetAt) {
       const ms = Number(resetAt)
       if (!Number.isFinite(ms) || ms <= 0) return ''
-      return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     }
 
     /**
      * 未生效额度的到点时间：跨天要带日期（「明天 23:00」看不出来是哪天），
      * 今天内只显示时刻，与限额 chips 的风格一致。
+     *
+     * `hourCycle: 'h23'`：不写的话跟随系统区域，en-US 会把 23 点显示成 `11:00 PM`。
      */
     function formatEffective(effectiveAt) {
       const ms = Number(effectiveAt)
@@ -278,9 +280,10 @@ window.__ModuleLoader__.load({
         date.getFullYear() === today.getFullYear() &&
         date.getMonth() === today.getMonth() &&
         date.getDate() === today.getDate()
+      const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
       return sameDay
-        ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : date.toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+        ? date.toLocaleTimeString([], time)
+        : date.toLocaleString([], { month: 'numeric', day: 'numeric', ...time })
     }
 
     /** 未生效额度的可读文案：`GLM-5.3-Flash 3亿 tokens` 之类。 */

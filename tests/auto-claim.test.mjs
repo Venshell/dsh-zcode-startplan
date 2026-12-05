@@ -316,3 +316,76 @@ test('autoClaim: 状态文件坏 / 版本不识别 → 空状态起跑；禁用�
   writeFileSync(blocker, 'x')
   assert.equal(saveAutoClaimState(join(blocker, 'child', 's.json'), {}), false, '目录建不出时报告失败而不是抛')
 }))
+
+const SIX_H = 6 * 60 * 60 * 1000
+
+test('autoClaim: 1004 记 6 小时冷却，日志不再说「未记录」', withStateDir(async (dir) => {
+  const stateFile = join(dir, 'state.json')
+  const logs = []
+  let now = 1_700_000_000_000
+  let claims = 0
+  let mints = 0
+  const confirms = []
+  const autoClaim = createAutoClaim(enabled({
+    pool: fakePool(),
+    client: { mintCaptcha: async () => { mints += 1; return { param: 'p', region: 'cn' } } },
+    fetchClaimablePlans: async () => [{ planId: 'plan-1004', name: '活动' }],
+    claimPlan: async () => { claims += 1; return { ok: false, code: 1004, message: 'no permission' } },
+    reportMarketingAction: async () => { confirms.push('confirm') },
+    stateFile,
+    now: () => now,
+    log: (message) => logs.push(message),
+  }))
+
+  await autoClaim.tick()
+  assert.equal(claims, 1)
+  assert.equal(mints, 1)
+  assert.equal(confirms.length, 0, '1004 不发 confirm')
+  const seen = autoClaim.seenSnapshot()['acct-a']['plan-1004']
+  assert.equal(seen.code, 1004)
+  assert.equal(seen.until, now + SIX_H)
+  assert.match(logs[0], /已记 6 小时冷却/)
+  assert.doesNotMatch(logs[0], /未记录/)
+
+  await autoClaim.tick()
+  now += SIX_H - 1
+  await autoClaim.tick()
+  assert.equal(claims, 1, '冷却期内不再 mint / claim')
+  assert.equal(mints, 1)
+  assert.equal(logs.length, 1)
+
+  now += 1
+  await autoClaim.tick()
+  assert.equal(claims, 2, '正好到期后重新领取')
+  assert.equal(mints, 2)
+  assert.match(logs[1], /已记 6 小时冷却/)
+  assert.equal(autoClaim.seenSnapshot()['acct-a']['plan-1004'].until, now + SIX_H)
+
+  const disk = JSON.parse(readFileSync(stateFile, 'utf8'))
+  assert.equal(disk.seen['acct-a']['plan-1004'].code, 1004)
+  assert.equal(disk.seen['acct-a']['plan-1004'].until, now + SIX_H)
+}))
+
+test('autoClaim: 1004 冷却文件在期内被重新加载后仍跳过，过期后重新领取', withStateDir(async (dir) => {
+  const stateFile = join(dir, 'state.json')
+  writeFileSync(stateFile, JSON.stringify({
+    version: 1,
+    seen: { 'acct-a': { 'plan-1004': { code: 1004, at: Date.now(), until: Date.now() + 60_000 } } },
+  }))
+  let claims = 0
+  const make = () => createAutoClaim(enabled({
+    pool: fakePool(),
+    client: { mintCaptcha: async () => ({ param: 'p', region: 'cn' }) },
+    fetchClaimablePlans: async () => [{ planId: 'plan-1004' }],
+    claimPlan: async () => { claims += 1; return { ok: false, code: 1004 } },
+    stateFile,
+  }))
+  await make().tick()
+  assert.equal(claims, 0, '未到期的冷却记录要被加载并跳过')
+
+  const raw = JSON.parse(readFileSync(stateFile, 'utf8'))
+  raw.seen['acct-a']['plan-1004'].until = Date.now() - 1_000
+  writeFileSync(stateFile, JSON.stringify(raw))
+  await make().tick()
+  assert.equal(claims, 1, '过期冷却不加载，下一轮重新领取')
+}))

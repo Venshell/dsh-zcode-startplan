@@ -21,13 +21,18 @@ import { isAbsolute, win32 } from 'node:path'
 import { CaptchaMinter, launchCommand } from '../lib/captcha/minter.js'
 
 test('launchCommand: 命中的安装路径必须是绝对路径（插件 cwd 在工作区，相对路径必错）', () => {
-  const command = launchCommand(9229)
+  /**
+   * 不探测本机磁盘。候选是 Windows 绝对路径（`D:\…`），Linux / CI 上本来就不存在，
+   * 探不到时走占位符是另一条用例。这里只锁「命中的那条必须是绝对路径」。
+   * 命令是 PowerShell 路径，绝对性用 win32 规则，不看跑测试的操作系统。
+   */
+  const command = launchCommand(9229, (candidate) => win32.isAbsolute(candidate) || isAbsolute(candidate))
   const match = /^& "(.+)" --remote-debugging-port=9229$/.exec(command)
   assert.ok(match, `命令形状不对：${command}`)
   const exe = match[1]
-  const absolute = isAbsolute(exe) || (process.platform === 'win32' && win32.isAbsolute(exe))
-  assert.ok(absolute, `安装路径必须是绝对路径，实际：${exe}`)
+  assert.ok(win32.isAbsolute(exe) || isAbsolute(exe), `安装路径必须是绝对路径，实际：${exe}`)
   assert.match(exe, /DeepSeek Harness\.exe$/, '必须以宿主 exe 结尾')
+  assert.doesNotMatch(exe, /<DSH 安装路径>/, '命中候选时不能退回占位符')
 })
 
 test('launchCommand: 前缀 & 必须在（漏了 PowerShell 会报「意外的标记 remote-debugging-port」）', () => {
