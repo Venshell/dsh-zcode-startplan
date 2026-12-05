@@ -19,6 +19,8 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { ZCODE_BILLING_BALANCE_URL } from '../lib/upstream.js'
+
 const GATED_MIN = '3.16.3'
 const ORIGIN = 'https://zcode.z.ai'
 
@@ -108,7 +110,7 @@ async function once(credential) {
     fetch(`${ORIGIN}/api/v1/marketing/touch?seq=0`, { headers, signal: AbortSignal.timeout(25_000) })
       .then(async (r) => ({ status: r.status, json: await r.json().catch(() => undefined) }))
       .catch((e) => ({ status: undefined, error: String(e?.message ?? e) })),
-    fetch(`${ORIGIN}/api/v1/zcode-plan/billing/balance`, { headers, signal: AbortSignal.timeout(25_000) })
+    fetch(ZCODE_BILLING_BALANCE_URL, { headers, signal: AbortSignal.timeout(25_000) })
       .then(async (r) => ({ status: r.status, json: await r.json().catch(() => undefined) }))
       .catch((e) => ({ status: undefined, error: String(e?.message ?? e) })),
   ])

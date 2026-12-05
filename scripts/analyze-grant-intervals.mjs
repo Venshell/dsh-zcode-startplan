@@ -12,6 +12,8 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { ZCODE_BILLING_BALANCE_URL } from '../lib/upstream.js'
+
 const ORIGIN = 'https://zcode.z.ai'
 const GATED = '3.16.3'
 const AS_JSON = process.argv.includes('--json')
@@ -74,7 +76,7 @@ const rows = []
 for (const account of accounts) {
   let payload
   try {
-    const response = await fetch(`${ORIGIN}/api/v1/zcode-plan/billing/balance`, {
+    const response = await fetch(ZCODE_BILLING_BALANCE_URL, {
       headers: headers(account.credential),
       signal: AbortSignal.timeout(20_000),
     })

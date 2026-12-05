@@ -286,6 +286,23 @@ window.__ModuleLoader__.load({
         : date.toLocaleString([], { month: 'numeric', day: 'numeric', ...time })
     }
 
+    /**
+     * 自动领取拨盘上的记录数。
+     * 终态（0/1003/1005）才是「不会重复领」；1004 只是冷却，到期还要再试。
+     * 旧宿主只给 `seenCount` 时维持原来的一句。
+     */
+    function autoClaimSeenNote(autoClaim) {
+      const seen = autoClaim?.seenCount
+      if (!Number.isFinite(seen) || seen <= 0) return ''
+      const cooling = autoClaim?.cooldownCount
+      if (Number.isFinite(cooling) && cooling > 0) {
+        const stuck = seen - cooling
+        if (stuck > 0) return `（已记录 ${stuck} 个不再重试，${cooling} 个冷却中到期再试）`
+        return `（${cooling} 个冷却中，到期再试）`
+      }
+      return `（已记录 ${seen} 个，不会重复领）`
+    }
+
     /** 未生效额度的可读文案：`GLM-5.3-Flash 3亿 tokens` 之类。 */
     function formatPendingUnits(pending) {
       const units = Number(pending?.grantUnits)
@@ -1066,11 +1083,7 @@ window.__ModuleLoader__.load({
             'span',
             { className: 'zsp-muted', style: { flex: '1 1 auto', minWidth: 0 } },
             autoClaim?.enabled === true
-              ? `自动领取已开启：定时探测，发现新活动自动领取${
-                  Number.isFinite(autoClaim?.seenCount) && autoClaim.seenCount > 0
-                    ? `（已记录 ${autoClaim.seenCount} 个，不会重复领）`
-                    : ''
-                }`
+              ? `自动领取已开启：定时探测，发现新活动自动领取${autoClaimSeenNote(autoClaim)}`
               : '自动领取已关闭：探测仍然自动，领取需手动点',
           ),
           h(Toggle, {

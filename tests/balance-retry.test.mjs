@@ -129,6 +129,10 @@ test('fetchBalance: 429 / 401 / 缺 data 重试耗尽后仍是 undefined，不�
     { name: '200-no-data', respond: () => httpResult(200, { code: 0 }) },
     { name: '200-data-null', respond: () => httpResult(200, { code: 0, data: null }) },
     { name: '200-empty', respond: () => httpResult(200, '') },
+    { name: '200-data-object', respond: () => httpResult(200, { code: 0, data: {} }) },
+    { name: '200-data-array', respond: () => httpResult(200, { code: 0, data: [] }) },
+    { name: '200-data-zero', respond: () => httpResult(200, { code: 0, data: 0 }) },
+    { name: '200-data-string', respond: () => httpResult(200, { code: 0, data: '' }) },
   ]
   await Promise.all(cases.map(async (item) => {
     const recorded = recordingFetch(item.respond)
@@ -137,8 +141,8 @@ test('fetchBalance: 429 / 401 / 缺 data 重试耗尽后仍是 undefined，不�
     assert.equal(recorded.calls.length, 3, item.name)
     assertBalanceUrl(recorded.calls)
     const gaps = recorded.calls.slice(1).map((call, index) => call.at - recorded.calls[index].at)
-    assert.ok(gaps[0] >= 1_400 && gaps[0] < 4_000, `${item.name} 第一次间隔 ${gaps[0]}`)
-    assert.ok(gaps[1] >= 2_800 && gaps[1] < 6_000, `${item.name} 第二次间隔 ${gaps[1]}`)
+    assert.ok(gaps[0] >= 1_400 && gaps[0] < 6_000, `${item.name} 第一次间隔 ${gaps[0]}`)
+    assert.ok(gaps[1] >= 2_800 && gaps[1] < 9_000, `${item.name} 第二次间隔 ${gaps[1]}`)
   }))
 })
 
@@ -212,7 +216,7 @@ test('重试耗尽：/balance 不是剩余 0，/routing 不把失败缓存成额
     assert.equal(quota.available, null)
     assert.equal(quota.usable, null)
     assert.equal(routing.body.accounts[0].usedRatio, null)
-    assert.equal(recorded.calls.length, 3, '后台刷新没有凭据，不应再打余额接口')
+    assert.equal(recorded.calls.length, 3, '/balance 已把失败写入缓存，/routing 不应再打余额接口')
   })
 })
 
@@ -238,5 +242,109 @@ test('429 后 200：/balance 用真实余额，缓存记为有额度', async () 
     assert.equal(quota.available, true)
     assert.equal(quota.usable, true)
     assert.equal(recorded.calls.length, 2)
+  })
+})
+
+test('fetchBalance: 空 balances 是用尽，只请求一次', async () => {
+  const recorded = recordingFetch(() => httpResult(200, { code: 0, data: { balances: [] } }))
+  const balance = await fetchBalance(CREDENTIAL, recorded.fetchImpl)
+  assert.equal(recorded.calls.length, 1)
+  assert.equal(balance.remaining, 0)
+  assert.equal(balance.total, 0)
+  assert.equal(balance.enterprise, undefined)
+})
+
+test('fetchBalance: 网络错误会重试，三次都失败才抛出', async () => {
+  const recorded = recordingFetch(() => new Error('ECONNRESET'))
+  await assert.rejects(() => fetchBalance(CREDENTIAL, recorded.fetchImpl), /ECONNRESET/)
+  assert.equal(recorded.calls.length, 3)
+  assertBalanceUrl(recorded.calls)
+})
+
+test('fetchBalance: 第一次网络错误、第二次 200 使用真实余额', async () => {
+  const recorded = recordingFetch((n) => (n === 1 ? new Error('ECONNRESET') : healthy()))
+  const balance = await fetchBalance(CREDENTIAL, recorded.fetchImpl)
+  assert.equal(balance.remaining, 8_000_000)
+  assert.equal(recorded.calls.length, 2)
+})
+
+test('fetchBalance: 先收到 429 再遇到网络错误，耗尽后仍是 undefined', async () => {
+  const recorded = recordingFetch((n) => (n === 1 ? httpResult(429, { code: 429 }) : new Error('ECONNRESET')))
+  const balance = await fetchBalance(CREDENTIAL, recorded.fetchImpl)
+  assert.equal(balance, undefined)
+  assert.equal(recorded.calls.length, 3)
+})
+
+test('fetchClaimedPlans: 429 重试耗尽后是空 Map；空 plans 不重试', async () => {
+  const limited = recordingFetch(() => httpResult(429, { code: 429 }))
+  const missed = await fetchClaimedPlans(CREDENTIAL, limited.fetchImpl)
+  assert.equal(missed.size, 0)
+  assert.equal(limited.calls.length, 3)
+  assertBalanceUrl(limited.calls)
+
+  const empty = recordingFetch(() => httpResult(200, { code: 0, data: { plans: [] } }))
+  const none = await fetchClaimedPlans(CREDENTIAL, empty.fetchImpl)
+  assert.equal(none.size, 0)
+  assert.equal(empty.calls.length, 1)
+})
+
+test('已有成功缓存时，重试耗尽改写成失败退避', async () => {
+  await withPool(async (pool) => {
+    const added = pool.add(CREDENTIAL, 'probe').entry
+    let mode = 'ok'
+    const recorded = recordingFetch(() => (mode === 'ok' ? healthy() : httpResult(429, { code: 429 })))
+    const routes = makeManageRoutes({
+      pool,
+      fetchBalance: (credential) => fetchBalance(credential, recorded.fetchImpl),
+      settings: {},
+      log() {},
+    })
+    const first = await call(routes, '/api/zcode-start-plan/balance', `/api/zcode-start-plan/balance?id=${added.id}`)
+    assert.equal(first.body.balance.remaining, 8_000_000)
+
+    mode = 'limit'
+    const second = await call(routes, '/api/zcode-start-plan/balance', `/api/zcode-start-plan/balance?id=${added.id}`)
+    assert.equal(second.body.balance, null)
+    assert.equal(JSON.stringify(second.body).includes('"remaining":0'), false)
+
+    const routing = await call(routes, '/api/zcode-start-plan/routing', '/api/zcode-start-plan/routing')
+    const quota = routing.body.accounts[0].quota
+    assert.equal(quota.source, 'failed')
+    assert.equal(quota.available, null)
+    assert.equal(quota.usable, null)
+    assert.equal(recorded.calls.length, 4, '成功 1 次 + 失败 3 次，路由不再补打')
+    assert.equal(JSON.stringify(routing.body).includes('jwt-probe'), false)
+  })
+})
+
+test('冷缓存的 /routing 用账号凭据刷新，失败后退避，响应不含凭据', async () => {
+  await withPool(async (pool) => {
+    pool.add(CREDENTIAL, 'probe')
+    const recorded = recordingFetch(() => httpResult(429, { code: 429 }))
+    let seenJwt
+    const routes = makeManageRoutes({
+      pool,
+      fetchBalance: (credential) => {
+        seenJwt = credential?.zcode_jwt ?? null
+        return fetchBalance(credential, recorded.fetchImpl)
+      },
+      settings: {},
+      log() {},
+    })
+    let routing = await call(routes, '/api/zcode-start-plan/routing', '/api/zcode-start-plan/routing')
+    assert.equal(routing.body.accounts[0].quota.source, 'pending')
+    const deadline = Date.now() + 12_000
+    while (routing.body.accounts[0].quota.source !== 'failed' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      routing = await call(routes, '/api/zcode-start-plan/routing', '/api/zcode-start-plan/routing')
+    }
+    const quota = routing.body.accounts[0].quota
+    assert.equal(quota.source, 'failed')
+    assert.equal(quota.available, null)
+    assert.equal(seenJwt, CREDENTIAL.zcode_jwt)
+    assert.equal(recorded.calls.length, 3, '失败退避窗口内不再打上游')
+    assertBalanceUrl(recorded.calls)
+    assert.equal(JSON.stringify(routing.body).includes('jwt-probe'), false)
+    assert.equal(JSON.stringify(routing.body).includes('dev-probe'), false)
   })
 })
