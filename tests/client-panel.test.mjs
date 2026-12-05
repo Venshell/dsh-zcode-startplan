@@ -157,7 +157,7 @@ function extractFunction(name) {
 
 /** 把抽出来的组件 + 依赖函数拼成一个可执行模块。 */
 function buildPanel() {
-  const helpers = ['formatReset', 'formatEffective', 'formatPendingUnits', 'formatRemaining', 'formatTokens', 'channelLabel'].map(extractFunction).join('\n')
+  const helpers = ['formatReset', 'formatEffective', 'autoClaimSeenNote', 'formatPendingUnits', 'formatRemaining', 'formatTokens', 'channelLabel'].map(extractFunction).join('\n')
   const quota = extractFunction('QuotaMeter')
   const card = extractFunction('AccountCard')
   const claimSection = extractFunction('ClaimSection')
@@ -474,6 +474,35 @@ test('ClaimSection: 自动领取开启时显示已开启与已记录数', () => 
   const text = textOf(tree)
   assert.match(text, /已开启/)
   assert.match(text, /已记录 3 个/, '把 seenCount 透出，用户能看出「不会重复领」')
+  assert.match(text, /不会重复领/)
+})
+
+test('ClaimSection: 1004 冷却不算「不会重复领」', () => {
+  const panel = buildPanel()
+  const mixed = panel.render(
+    panel.ClaimSection({
+      accounts: [{ id: 'a1', index: 1, nickname: 'ACC', enabled: true }],
+      busy: false,
+      captcha: { reachable: true },
+      autoClaim: { enabled: true, seenCount: 3, terminalCount: 2, cooldownCount: 1 },
+    }),
+  )
+  const mixedText = textOf(mixed)
+  assert.match(mixedText, /已记录 2 个不再重试/)
+  assert.match(mixedText, /1 个冷却中到期再试/)
+  assert.doesNotMatch(mixedText, /不会重复领/)
+
+  const onlyCooling = panel.render(
+    panel.ClaimSection({
+      accounts: [{ id: 'a1', index: 1, nickname: 'ACC', enabled: true }],
+      busy: false,
+      captcha: { reachable: true },
+      autoClaim: { enabled: true, seenCount: 1, cooldownCount: 1 },
+    }),
+  )
+  const coolingText = textOf(onlyCooling)
+  assert.match(coolingText, /1 个冷却中，到期再试/)
+  assert.doesNotMatch(coolingText, /不会重复领/)
 })
 
 test('ClaimSection 源码：展开时自动探测（useEffect + /claimable），探测零成本', () => {

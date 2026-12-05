@@ -16,6 +16,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { ZCODE_BILLING_BALANCE_URL } from '../lib/upstream.js'
+
 const GATED_MIN = '3.16.3'
 const ORIGIN = 'https://zcode.z.ai'
 const PRINT_RAW = process.argv.includes('--raw')
@@ -177,7 +179,7 @@ async function main() {
 
   const version = gatedVersion(credential)
   await probe('billing/preview', `${ORIGIN}/api/v1/zcode-plan/billing/preview?app_version=${encodeURIComponent(version)}&platform=win32`, headersFor(credential, auth))
-  await probe('billing/balance', `${ORIGIN}/api/v1/zcode-plan/billing/balance`, headersFor(credential, auth))
+  await probe('billing/balance', ZCODE_BILLING_BALANCE_URL, headersFor(credential, auth))
 
   const claims = (marketing.deliveries ?? []).flatMap((d) => findClaimButtons(d))
   console.log('\n=== 判读 ===')

@@ -346,6 +346,9 @@ test('autoClaim: 1004 记 6 小时冷却，日志不再说「未记录」', with
   assert.equal(seen.until, now + SIX_H)
   assert.match(logs[0], /已记 6 小时冷却/)
   assert.doesNotMatch(logs[0], /未记录/)
+  assert.equal(autoClaim.stats().cooldownCount, 1, '冷却单独计数，不能并进「不会再领」')
+  assert.equal(autoClaim.stats().terminalCount, 0)
+  assert.equal(autoClaim.stats().seenCount, 1)
 
   await autoClaim.tick()
   now += SIX_H - 1
