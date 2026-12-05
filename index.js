@@ -159,7 +159,7 @@ const DEFAULT_CONFIG = Object.freeze({
    *
    * 开启后定时扫 `/api/v1/marketing/touch`（官方活动发现端点，GET、零 captcha）；
    **发现新的 `plan_id` 才 mint captcha 领取**，`0`（成功）/`1003`（已领过）/
-   * `1005`（领完）都会记入已见集合并持久化，绝不重复烧 captcha。
+   * `1005`（领完）记入已见集合并不再重试。`1004` 只记 6 小时冷却，到期再试。
    */
   autoClaim: Object.freeze({
     /** 是否开启自动领取。 */
