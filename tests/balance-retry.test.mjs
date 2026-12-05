@@ -127,6 +127,7 @@ test('fetchBalance: 429 / 401 / 缺 data 重试耗尽后仍是 undefined，不�
     { name: '429', respond: () => httpResult(429, { code: 429 }) },
     { name: '401', respond: () => httpResult(401, { code: 401 }) },
     { name: '200-no-data', respond: () => httpResult(200, { code: 0 }) },
+    { name: '200-data-null', respond: () => httpResult(200, { code: 0, data: null }) },
     { name: '200-empty', respond: () => httpResult(200, '') },
   ]
   await Promise.all(cases.map(async (item) => {
