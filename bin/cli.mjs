@@ -281,15 +281,16 @@ async function cmdStatus() {
 }
 
 /**
- * `models`：把上游**两路**模型来源 + 合并后的生效目录摆在一起（1.0.7）。
+ * `models`：把上游**三路**模型来源 + 合并后的生效目录摆在一起（1.0.8）。
  *
  * ## 为什么单独一条命令
  *
  * 「模型选择器里为什么没有 X」要对着上游原始数据看：
- * - `client/configs → builtinModels`：客户端认识的模型（目录）；
- * - `billing/balances → show_name`：这个账号实际可用的模型（权益）。
- * 两者不同步 —— GLM-5.4 只在权益里（2026-12-05），只看目录会误判「不可用」。
- * 生效目录 = 目录 ∪ 权益（`config.models` 白名单过滤后）。
+ * - `client/configs → builtinModels`：客户端认识的模型（目录，元数据最全）；
+ * - `billing/balances → show_name`：这个账号实际可用的模型（权益）；
+ * - `client/configs → draftModelMigration.targetModelId`：官方「最新旗舰已上线」提示。
+ * 三者不同步 —— GLM-5.4 只在权益与迁移提示里（2026-12-05），目录里没有。
+ * 生效目录 = 三路合并（`config.models` 白名单过滤后）。
  */
 async function cmdModels() {
   clearExitWatchdog()
@@ -303,7 +304,7 @@ async function cmdModels() {
       return
     }
     const first = entries[0]
-    const { remote, entitled, effective } = await resolveModelCatalog(first.credential, { whitelist: 'auto' })
+    const { remote, entitled, hinted, effective } = await resolveModelCatalog(first.credential, { whitelist: 'auto' })
     log(`── 目录（client/configs → builtinModels，${remote.length} 个）──`)
     for (const model of remote) {
       log(`  ${model.id}  ctx=${model.contextWindow} max=${model.maxTokens} image=${model.supportsImage} levels=${JSON.stringify(model.reasoningLevels ?? [])}`)
@@ -312,11 +313,14 @@ async function cmdModels() {
     for (const item of entitled) {
       log(`  ${item.id}  可用=${item.availableUnits ?? '?'}/${item.totalUnits ?? '?'}`)
     }
-    log(`── 生效目录（目录 ∪ 权益，${effective.length} 个）──`)
+    log(`── 迁移提示（configs → draftModelMigration.targetModelId，${hinted.length} 个）──`)
+    log(`  ${hinted.join(', ') || '（无）'}`)
+    log(`── 生效目录（三路合并，${effective.length} 个）──`)
     for (const model of effective) {
       const extra = [
         model.entitledUnits !== undefined ? `权益可用=${model.entitledUnits}` : '',
         model.minAppVersion !== undefined ? `版本≥${model.minAppVersion}` : '',
+        model.supportsImage === true ? 'image=true' : '',
       ].filter(Boolean).join('  ')
       log(`  ${model.id}${extra.length > 0 ? `  ${extra}` : ''}`)
     }

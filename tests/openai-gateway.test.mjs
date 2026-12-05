@@ -77,6 +77,37 @@ test('toGenerateOptions: 多条 system 按序折叠成一段；developer 同等�
   assert.equal(options.messages.length, 1)
 })
 
+test('toGenerateOptions: reasoning_effort → reasoningEffort（OpenAI 协议侧的档位）', () => {
+  /**
+   * 1.0.8：`buildUpstreamBody` 现在把 `reasoningEffort` 映射成 `output_config.effort`。
+   * OpenAI 协议侧对应字段是 `reasoning_effort`，必须有对称的转换 ——
+   * 否则 Orion/Chatbox 这类客户端设了档位，请求里却一个 effort 都没有。
+   */
+  for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    const options = toGenerateOptions({
+      model: 'GLM-5.4',
+      reasoning_effort: level,
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    assert.equal(options.reasoningEffort, level)
+  }
+  /** 空白归一。 */
+  assert.equal(
+    toGenerateOptions({ reasoning_effort: '  max ', messages: [{ role: 'user', content: 'hi' }] }).reasoningEffort,
+    'max',
+  )
+  /** 缺省 / 脏值 → 不带该字段（不猜档位，让上游用默认）。 */
+  for (const body of [
+    { messages: [{ role: 'user', content: 'hi' }] },
+    { reasoning_effort: '', messages: [{ role: 'user', content: 'hi' }] },
+    { reasoning_effort: '   ', messages: [{ role: 'user', content: 'hi' }] },
+    { reasoning_effort: 42, messages: [{ role: 'user', content: 'hi' }] },
+    { reasoning_effort: null, messages: [{ role: 'user', content: 'hi' }] },
+  ]) {
+    assert.equal('reasoningEffort' in toGenerateOptions(body), false, JSON.stringify(body))
+  }
+})
+
 test('折叠后的 system 经 buildUpstreamBody 落到上游 system 尾块（身份块之后，issue #7 的 2 块形态）', async () => {
   /**
    * 端到端守卫（issue #6 第六节 + issue #7）：官方身份块是 3012 准入判据，结构性

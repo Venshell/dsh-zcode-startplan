@@ -406,3 +406,87 @@ test('模型合并：目录 ∪ 权益（GLM-5.4 只在权益里出现）', () =
   const sparse = mergeModelSources({ remote: [], entitled: [{ id: 'X' }], whitelist: 'auto' })
   assert.equal('entitledUnits' in sparse[0], false)
 })
+
+/**
+ * GLM-5.4 的兜底元数据是**实测值**（2026-12-05 对 zcode-plan/anthropic 端点消融）。
+ *
+ * 目录（`builtinModels`）至今没有它，唯一能拿到 id 的 `/api/anthropic/v1/models`
+ * 只回 id/display_name/created_at、还要 API Key（我们的 jwt 是 401）。所以这几个
+ * 字段只能硬编码 —— 一旦有人"顺手对齐"成 5.3 的值，视觉与档位会当场退化。
+ */
+test('兜底表 GLM-5.4：实测元数据（视觉 / 七档 / 131072 上限）不被对齐掉', () => {
+  const glm54 = ZCODE_FALLBACK_MODELS.find((model) => model.id === 'GLM-5.4')
+  assert.ok(glm54, '兜底表必须有 GLM-5.4（权益-only 模型全靠它补元数据）')
+
+  /** 视觉：渲染数字图 7→"7"、3→"3"，无图时模型自述看不到图。 */
+  assert.equal(glm54.supportsImage, true, 'GLM-5.4 实测有视觉；写成 false 会让带图请求退化成占位文本')
+
+  /** 思考档位：七档逐一出流，且 thinking 量随档位递增（none 94 字符 → max 194 字符）。 */
+  assert.deepEqual(glm54.reasoningLevels, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal(glm54.defaultReasoningLevel, 'max')
+  /** 宿主要求每个档位 id 唯一且非空，且 defaultEffort 必须落在 levels 里。 */
+  assert.equal(new Set(glm54.reasoningLevels).size, glm54.reasoningLevels.length)
+  assert.ok(glm54.reasoningLevels.includes(glm54.defaultReasoningLevel))
+
+  /**
+   * maxTokens 取 128000（与官方目录其他模型的 maxCompletionTokens 对齐），
+   * 服务端硬上限是 131072（`max_tokens=200000` 回 1210）。**不得超过 131072**。
+   */
+  assert.equal(glm54.maxTokens, 128_000)
+  assert.ok(glm54.maxTokens <= 131_072, '超过服务端上限会直接 1210 拒单')
+
+  /** 上下文：破坏前缀缓存后二分，966238 tokens 通过、再往上 1261。取整到 1M。 */
+  assert.equal(glm54.contextWindow, 1_000_000)
+
+  /** 版本闸门：3.19.0/3.20.0 静默丢弃，4.0.0 出流（边界就是 4.0.0）。 */
+  assert.equal(glm54.minAppVersion, '4.0.0')
+})
+
+/**
+ * 迁移提示（`draftModelMigration.targetModelId`）是**第三路** id 来源（1.0.8）。
+ *
+ * GLM-5.4 不在 `builtinModels` 里；此前只能靠 `billing/balances` 权益发现它 ——
+ * 权益接口挂掉（429 / 空壳）或该账号还没领到那份额度时，新模型就整个消失。
+ */
+test('模型合并：迁移提示补上目录/权益都缺的 id（权益挂掉时新模型仍在）', () => {
+  const remote = [{ id: 'GLM-5.3', name: 'GLM-5.3', maxTokens: 128_000 }]
+
+  /** 权益为空（接口挂掉）+ 只有迁移提示 → GLM-5.4 仍出现在生效目录。 */
+  const hintOnly = mergeModelSources({ remote, entitled: [], hinted: ['GLM-5.4'], whitelist: 'auto', fallback: ZCODE_FALLBACK_MODELS })
+  assert.deepEqual(hintOnly.map((model) => model.id), ['GLM-5.3', 'GLM-5.4'])
+  const fromHint = hintOnly.find((model) => model.id === 'GLM-5.4')
+  assert.equal(fromHint.supportsImage, true, '迁移提示只有 id，元数据必须从兜底表补')
+  assert.equal(fromHint.minAppVersion, '4.0.0')
+
+  /** 权益已有同 id 时：不产生重复行，且**保留权益余量**（权威序：目录 > 权益 > 提示）。 */
+  const both = mergeModelSources({
+    remote,
+    entitled: [{ id: 'GLM-5.4', availableUnits: 100_000_000 }],
+    hinted: ['GLM-5.4'],
+    whitelist: 'auto',
+    fallback: ZCODE_FALLBACK_MODELS,
+  })
+  assert.deepEqual(both.map((model) => model.id), ['GLM-5.3', 'GLM-5.4'])
+  assert.equal(both.find((model) => model.id === 'GLM-5.4').entitledUnits, 100_000_000)
+
+  /** 目录已收录同 id 时：目录元数据压过兜底表，提示不得覆盖它。 */
+  const fromCatalog = mergeModelSources({
+    remote: [{ id: 'GLM-5.4', name: 'GLM-5.4', maxTokens: 65_536, supportsImage: false }],
+    entitled: [],
+    hinted: ['GLM-5.4'],
+    whitelist: 'auto',
+    fallback: ZCODE_FALLBACK_MODELS,
+  })
+  assert.equal(fromCatalog.length, 1)
+  assert.equal(fromCatalog[0].maxTokens, 65_536, '目录收录后以目录为准')
+
+  /** 脏提示（空串 / 非字符串）一律忽略；大小写只用来去重。 */
+  const dirty = mergeModelSources({ remote, entitled: [], hinted: ['', '   ', undefined, null, 42], whitelist: 'auto' })
+  assert.deepEqual(dirty.map((model) => model.id), ['GLM-5.3'])
+  const dupes = mergeModelSources({ remote, entitled: [], hinted: ['glm-5.4', 'GLM-5.4'], whitelist: 'auto', fallback: ZCODE_FALLBACK_MODELS })
+  assert.deepEqual(dupes.map((model) => model.id), ['GLM-5.3', 'GLM-5.4'])
+
+  /** 白名单同样作用于提示那一路（交集为空回退全量，与旧语义一致）。 */
+  const filtered = mergeModelSources({ remote, entitled: [], hinted: ['GLM-5.4'], whitelist: ['GLM-5.3'], fallback: ZCODE_FALLBACK_MODELS })
+  assert.deepEqual(filtered.map((model) => model.id), ['GLM-5.3'])
+})

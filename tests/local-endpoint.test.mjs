@@ -1,0 +1,68 @@
+/**
+ * 本地 Anthropic 兼容端点（`lib/local-endpoint.js`）的请求体逆向映射。
+ *
+ * 这个端点是给 `dsh-llm-pi-ai` 回落路线用的：客户端发来的 body 已经是
+ * Anthropic Messages 形态，`toGenerateOptions` 翻回 DSH 词汇，再由
+ * `buildUpstreamBody` 统一注入身份块 / 日期块后发上游。
+ *
+ * ⚠ 这里与 `openai-gateway.js` 的**同名**函数不是同一份实现：
+ * 那份读 OpenAI 的 `reasoning_effort`，这份读 Anthropic 的 `output_config.effort`。
+ * 两处都必须补，只补一处会出现「一个客户端能切档、另一个切档无效」。
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { toGenerateOptions } from '../lib/local-endpoint.js'
+
+const user = (text) => [{ role: 'user', content: text }]
+
+test('toGenerateOptions: output_config.effort → reasoningEffort（七档，含空白归一）', () => {
+  /**
+   * 1.0.8：`buildUpstreamBody` 把 `reasoningEffort` 映射成 `output_config.effort`。
+   * 这条逆映射必须对称存在，否则走本地端点的客户端切档无效 —— 而它们的
+   * 请求里本来就带着 `output_config.effort`（Anthropic 形态），白丢一次。
+   */
+  for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    const options = toGenerateOptions({ model: 'GLM-5.4', output_config: { effort: level }, messages: user('hi') })
+    assert.equal(options.reasoningEffort, level)
+  }
+  assert.equal(
+    toGenerateOptions({ output_config: { effort: '  max  ' }, messages: user('hi') }).reasoningEffort,
+    'max',
+  )
+})
+
+test('toGenerateOptions: 缺省 / 脏值的 effort 不透传（不猜档位）', () => {
+  /** 拿不到合法档位就让上游用自己的默认；尤其别把对象 / 数字塞进 wire。 */
+  for (const body of [
+    { messages: user('hi') },
+    { output_config: {}, messages: user('hi') },
+    { output_config: { effort: '' }, messages: user('hi') },
+    { output_config: { effort: '   ' }, messages: user('hi') },
+    { output_config: { effort: 42 }, messages: user('hi') },
+    { output_config: { effort: null }, messages: user('hi') },
+    { output_config: null, messages: user('hi') },
+    { output_config: 'max', messages: user('hi') },
+  ]) {
+    assert.equal('reasoningEffort' in toGenerateOptions(body), false, JSON.stringify(body))
+  }
+})
+
+test('toGenerateOptions: effort 不影响其余字段的映射（system / messages / tools / temperature）', () => {
+  const options = toGenerateOptions({
+    model: 'GLM-5.4',
+    system: '你是助手',
+    output_config: { effort: 'high' },
+    temperature: 0.3,
+    messages: user('hi'),
+    tools: [{ name: 'read', description: 'read a file', input_schema: { type: 'object' } }],
+  })
+  assert.equal(options.model, 'GLM-5.4')
+  assert.equal(options.reasoningEffort, 'high')
+  assert.deepEqual(options.system, [{ type: 'text', text: '你是助手' }])
+  assert.equal(options.temperature, 0.3)
+  assert.equal(options.tools.length, 1)
+  assert.equal(options.tools[0].name, 'read')
+  assert.deepEqual(options.messages, [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }])
+})

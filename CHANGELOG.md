@@ -3,6 +3,130 @@
 本文件记录**每次修复背后的宿主契约**。只看 diff 看不出「为什么不能改回去」，
 所以把约束与症状一起写下来。
 
+## 1.0.8 — 思考档位从未到达上游 + GLM-5.4 元数据实测 + 迁移提示路
+
+本版四组独立修复，测试 **321/321 通过**（1.0.7 是 306）。
+
+### ① 用户选的思考档位**从来没有到过上游**（最严重，纯静默降级）
+
+`buildUpstreamBody` 从头到尾不读 `options.reasoningEffort`。宿主 `dsh-llm`
+把它放在 call config 里（`LlmCallControls.reasoningEffort`）→ `resolveCallWithInfo`
+校验它必须落在模型声明的 efforts 内 → 并入 dispatch options → `forAdapter` 原样
+透传 → `adapter.stream(options)` 确实收到了。于是链路是：
+
+```
+用户选「max」 → 宿主校验通过（元数据里声明了 max）→ 上游收到**没有 effort** 的请求
+             → 按上游默认档位出词
+```
+
+UI 显示已切档、实际生成完全没变，且不报任何错。
+
+这条在 `AUDIT-2026-10-24.md` 里是 **P2-3**（「需实测后修，不要凭猜测发送」）。
+更麻烦的是提交 `c8f26c5` 的消息声称做了 `output_config.effort` 映射，diff 里
+却没有 —— `git log -S"output_config" --all` 全历史为空，`git show c8f26c5:lib/anthropic-body.js`
+里也搜不到。所以这个字段**从实现至今一次都没发出去过**，而消息记录让人以为修过了。
+
+**wire 形态是上游自己给的，不是猜的**：目录 `builtinModels[*].reasoning.levels[key].anthropic.set`
+就是官方客户端会发的内容：
+
+```json
+"max": { "anthropic": { "set": [ { "path": ["output_config","effort"], "value": "max" } ] } }
+```
+
+2026-12-05 对 GLM-5.4 实测（同一道行程题，每档跑两次）：
+
+| effort | thinking 字符数 | 输出 tokens |
+|---|---|---|
+| 不发 | 437 / 557 | 237 / 323 |
+| `none` | **0 / 0** | 78 / 26 |
+| `minimal` | 0 / 0 | 89 / 26 |
+| `medium` | 0 / 243 | 129 / 169 |
+| `max` | 384 / 578 | 223 / 228 |
+
+⇒ 形态正确；`none` / `minimal` 确实把思考关掉，`high` 以上才有 thinking。
+经 `ZcodePlanClient` 的端到端复验：`none` → 149 字符、`max` → 209 字符。
+
+修复：
+- `anthropic-body.js` 新增 `effortWireFields(effort)`：七档白名单 + 大小写/空白
+  归一，**未知档位一律不发**（宁可让上游用默认，也不把脏值透到 wire）；`buildUpstreamBody`
+  在出口 `Object.assign` 进 body。
+- **两个**出口的逆向映射都补上（它们不是同一份实现，只补一处会变成「一个客户端
+  能切档、另一个切档无效」）：
+  - `local-endpoint.js`（Anthropic 形态）读 `output_config.effort`；
+  - `openai-gateway.js`（OpenAI 形态）读 `reasoning_effort`。
+
+### ⚠ 不要改回去
+
+- **不要删 `effortWireFields`。** 模型元数据声明了 efforts、宿主校验也通过，
+  所以档位失效是**完全静默**的：没有报错、没有日志，只有「感觉模型不太思考」。
+  这类缺口只能靠这条映射本身兜住。
+- **不要加 `thinking` 兄弟字段。** 实测 `thinking: {type:'disabled'}` 之类会被上游
+  `1210` 拒。只发 `output_config.effort`。
+- **不要只改一处逆映射。** 两个端点是两份独立实现，`chatbox 502`（网关）与
+  `pi-ai 回落`（local-endpoint）走的是不同代码路径。
+
+### ② GLM-5.4 的元数据：只能硬编码，但每个值都是实测的
+
+上游**有** `GET /api/anthropic/v1/models`（bigmodel 与 z.ai 都有），返回 13 个模型
+含 `glm-5.4`（2026-11-23 发布）—— 但它只给 `id / display_name / created_at`，
+**没有**上下文、max_tokens、vision、思考档位，且要 API Key（我们手里的 `zcode_jwt`
+和 `bigmodel_access_token` 过去都是 401）。`client/configs` 里 GLM-5.4 只出现在
+`draftModelMigration.targetModelId`，`builtinModels` 只有 5.3 系（换
+`app_version` 3.19.0→5.0.0 内容**一字不变**）。
+
+⇒ 元数据无处可拉，只能写兜底表。1.0.7 写的三个值是**保守猜测**，本版全部替换成实测：
+
+| 字段 | 1.0.7 | 1.0.8（实测） | 判据 |
+|---|---|---|---|
+| `supportsImage` | `false`（猜） | **`true`** | 渲染数字图：图「7」→答 7、图「3」→答 3；纯文本问同一问题时它明确说「我看不到图片」 |
+| `reasoningLevels` | `['low','high','max']`（抄 5.3） | **七档全收** | 七档逐一出流，thinking 量随档位变化（见上表） |
+| `maxTokens` | `128_000` | `128_000`（不变） | 服务端上限是 **131072**：`max_tokens=200000` 回 `1210 限制数值范围[1,131072]` |
+| `contextWindow` | `1_000_000` | `1_000_000`（不变） | 破坏前缀缓存后二分：**966238** tokens 通过，再往上 `1261 prompt is too long` |
+| `minAppVersion` | `4.0.0` | `4.0.0`（不变） | 3.19.0 / 3.20.0 都静默丢弃，4.0.0 出流 |
+
+⚠ **视觉的判据要认清**：纯色块问「什么颜色」它答错过（红→空、蓝→红、绿→黄），
+那是猜的，不能当依据。只有「同一问题换图、输出随之改变」才算真视觉。别用颜色题复验。
+
+⚠ `maxTokens` 写 128000 而不是 131072：与官方目录里其他模型的
+`maxCompletionTokens` 对齐。**别再往上写** —— 超过 131072 上游直接 `1210` 拒单。
+
+⚠ 这两条本次**没能复验**：GLM-5.3 / 5.3-Flash 的视觉能力（它们的额度全部
+`1005 余额不足`，只有 5.4 有 1 亿）。目录声明 `GLM-5.3-Flash` 有 vision、
+`GLM-5.3` 没有，沿用 0.4.3 的实测结论。
+
+### ③ 新增第三路模型来源：`draftModelMigration`
+
+1.0.7 的生效目录 = 目录 ∪ 权益。但权益那一路会**失败**（429 / 余额接口空壳 /
+该账号还没领到那份额度），那时新模型整个从选择器消失 —— 用户明明能对话却选不到。
+
+官方客户端下发「最新旗舰模型已上线」的迁移提示，这是**目录里唯一能读到 GLM-5.4
+的地方**：
+
+```json
+"draftModelMigration": {
+  "notice": { "zh-CN": "最新旗舰 GLM 模型已上线！" },
+  "sourceModelIds": ["GLM-5.3-Flash", "GLM-5.3"],
+  "targetModelId": "GLM-5.4"
+}
+```
+
+- `upstream-api.js` 新增 `fetchMigrationHintModels`（只认 `targetModelId`：
+  `sourceModelIds` 是**被迁移走的旧模型**，当可用模型会凭空多出已下线的 id）。
+- `mergeModelSources` 新增 `hinted` 参数，权威序 = 目录（完整元数据）→ 权益（余量）
+  → 提示（只有 id）。目录收录后其元数据自动压过兜底值。
+- `cli models` / 状态工具新增第三路视图（`migrationHintModels`）。
+- `resolveModelCatalog` 接受 `fetchImpl` 注入（此前没有，测试会打到真实上游）。
+
+### ④ 目录解析不该为余额接口的抖动白等 4.5 秒
+
+`fetchBalance` 对 429 / 空壳 / 网络错误要试 3 次、间隔 1.5s + 3s —— 那是
+「余额卡片必须显示真数」的语义。但模型目录只想知道「有哪些模型」，余额抖一下就让
+用户多等 4.5 秒（甚至超过宿主 `listModels` 预算）纯属浪费。
+
+`fetchBalance` / `fetchEntitledModels` 新增可选 `{ attempts }`，目录路径传 **1**。
+面板与 CLI 的所有调用方不传，保持 3 轮。测试把这条钉住（`model-sources.test.mjs`）：
+命中 429 时目录必须在 ~0ms 返回而不是 4.5 秒后。
+
 ## 1.0.7 — 模型目录只看 builtinModels，权益-only 模型（GLM-5.4）永远选不到
 
 本版含两组独立修复：**模型目录合并权益来源 + 分模型版本闸门**（下文第一组），

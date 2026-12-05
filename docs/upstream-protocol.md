@@ -162,12 +162,36 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 终态落到 `'none'`，再被当成 `quota`，宿主写成「当前请求的额度已用尽」。
 零内容不证明额度用尽；真用尽走 `code: 1005`。
 
+## 思考档位（`output_config.effort`，1.0.8 起真正下发）
+
+| 现象 | 后果 | 处理 |
+|---|---|---|
+| 宿主把用户选的档位放在 `GenerateOptions.reasoningEffort`，插件不读它 | **纯静默降级**：UI 显示已切档、上游按默认档位出词，不报错不告警 | `buildUpstreamBody` 经 `effortWireFields()` 映射成 `output_config.effort` |
+| wire 形态靠猜 | 发错字段可能触发 `3012`（账号冷却惩罚） | 形态取自上游目录自己下发的 `builtinModels[*].reasoning.levels[key].anthropic.set`：`[{path:["output_config","effort"], value:"<level>"}]` |
+| 另加 `thinking: {type:'disabled'}` 之类兄弟字段 | 上游 `1210` 拒单 | **只发 `output_config.effort`**，不带任何兄弟字段 |
+| 未知 / 脏档位透传到 wire | 可能触发风控 | 七档白名单（`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）+ 大小写空白归一，**未知一律不发**（宁可让上游用默认） |
+| 只补一个兼容出口的逆映射 | 「直连能切档、走本地端点切档无效」 | 两个出口各补一份：`local-endpoint.js` 读 `output_config.effort`（Anthropic 形态）、`openai-gateway.js` 读 `reasoning_effort`（OpenAI 形态） |
+
+实测（2026-12-05，GLM-5.4，同一道行程题，每档两次）：
+
+| effort | thinking 字符数 | 输出 tokens |
+|---|---|---|
+| 不发 | 437 / 557 | 237 / 323 |
+| `none` | **0 / 0** | 78 / 26 |
+| `minimal` | 0 / 0 | 89 / 26 |
+| `medium` | 0 / 243 | 129 / 169 |
+| `max` | 384 / 578 | 223 / 228 |
+
+⇒ `none` / `minimal` 确实关闭思考，`high` 以上才有 thinking。
+
 ## 图片与模型能力
 
 | 现象 | 后果 | 处理 |
 |---|---|---|
 | DSH 的 image 块是**持久引用**（`{type:'image', attachment:ref}`），不是 base64 | 只认内联 base64 会把图片**静默丢弃** | 组 body 前经附件服务 `readImageRequest` 解析成字节再编码（`ctx.get('attachments')` 探测，刻意不进 inject —— inject 是硬依赖，服务缺席会挂起整个插件） |
 | 上游模型目录 `capabilities.vision` 决定图片能力 | 宿主对声明不含 `image` 的模型直接拒带图消息 | `GLM-5.3-Flash` 实测 `vision:true` 可传图；`GLM-5.3` 为空，带图请换 Flash |
+| **目录里没有的新模型**（GLM-5.4）能力未知 | 猜错会让带图请求退化成占位文本，或凭空多出一个「能发图」的模型 | 兜底表里的值必须实测：GLM-5.4 `supportsImage: true`（图「7」→答 7、图「3」→答 3；不带图问同一问题时它说看不到图） |
+| 用纯色块问「什么颜色」来验视觉 | 会得到错误结论（实测红→空、蓝→红、绿→黄，都是**猜的**） | 判据只能是「同一问题换图、输出随之改变」。别用颜色题复验 |
 | 非流式 JSON 用 SSE 特征串判内容 | 正常回答被判空 → **账号被错误标记限流** | 按 content-type 分流，JSON 走结构解析 |
 
 ## 时间与渠道

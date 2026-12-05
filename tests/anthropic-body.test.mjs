@@ -9,6 +9,7 @@ import {
   clampSystemBlocks,
   convertContent,
   convertTools,
+  effortWireFields,
   imageBlockFromAttachment,
   imageOccurrences,
   resolveImages,
@@ -345,4 +346,53 @@ test('buildUpstreamBody: 宿主引用图片端到端进入上游请求体', () =
   )
   assert.equal(content[2].source.type, 'base64')
   assert.equal(content[2].source.media_type, 'image/png')
+})
+
+/**
+ * 思考档位必须真的到达上游（1.0.8）。
+ *
+ * 修复前 `buildUpstreamBody` **完全不读** `options.reasoningEffort`：宿主校验
+ * 通过（元数据声明了 efforts）、UI 显示已切档，但请求体里没有 effort ——
+ * 上游按默认出词，属**纯静默降级**。`AUDIT-2026-10-24.md` 的 P2-3 记了它，
+ * 提交 c8f26c5 的消息声称修了，但 `git log -S"output_config"` 全历史为空。
+ *
+ * wire 形态取自上游目录自己下发的模板：
+ * `reasoning.levels[key].anthropic.set = [{ path:["output_config","effort"], value:"<level>" }]`
+ */
+test('reasoningEffort → output_config.effort（上游目录给的 wire 模板）', () => {
+  assert.deepEqual(effortWireFields('max'), { output_config: { effort: 'max' } })
+  assert.deepEqual(effortWireFields('low'), { output_config: { effort: 'low' } })
+  /** 大小写 / 空白归一（宿主给的是 brand 过的 id，不该有脏值，但别信输入）。 */
+  assert.deepEqual(effortWireFields('  MAX '), { output_config: { effort: 'max' } })
+
+  /** 七档全部接受（GLM-5.4 实测七档全收）。 */
+  for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.deepEqual(effortWireFields(level), { output_config: { effort: level } }, level)
+  }
+
+  /** 未知 / 脏 / 缺省档位一律**不发**：宁可让上游用默认，也不把脏值透到 wire。 */
+  for (const bad of [undefined, null, '', '   ', 'ultra', 'max; drop', 42, {}, [], true]) {
+    assert.deepEqual(effortWireFields(bad), {}, JSON.stringify(bad))
+  }
+})
+
+test('buildUpstreamBody: 用户选的档位进 body，未选则完全不带该字段', () => {
+  const withEffort = buildUpstreamBody({
+    options: { model: 'GLM-5.4', messages: [userMessage('hi')], reasoningEffort: 'max' },
+    maxTokens: 100,
+  })
+  assert.deepEqual(withEffort.output_config, { effort: 'max' })
+  /** 模型名必须是宿主传来的那个（别被 effort 逻辑带跑）。 */
+  assert.equal(withEffort.model, 'GLM-5.4')
+
+  /** 未选档位 → body 里不该出现 output_config（上游用自己的默认）。 */
+  const without = buildUpstreamBody({ options: { model: 'GLM-5.4', messages: [userMessage('hi')] }, maxTokens: 100 })
+  assert.equal('output_config' in without, false)
+
+  /**
+   * ⚠ 不要再加 `thinking` 兄弟字段：实测上游 `1210` 拒
+   * （`thinking: {type:'disabled'}` 之类）。这里钉住「只带 output_config」。
+   */
+  assert.equal('thinking' in withEffort, false)
+  assert.equal('reasoning_effort' in withEffort, false)
 })
