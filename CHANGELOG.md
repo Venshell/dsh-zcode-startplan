@@ -3,6 +3,59 @@
 本文件记录**每次修复背后的宿主契约**。只看 diff 看不出「为什么不能改回去」，
 所以把约束与症状一起写下来。
 
+## 1.0.7 — 模型目录只看 builtinModels，权益-only 模型（GLM-5.4）永远选不到
+
+### 根因（2026-12-05 实测）
+
+上游**两个端点各自说一半**：
+
+```
+client/configs → builtinModels   「客户端认识哪些模型」：GLM-5.3, GLM-5.3-Flash
+billing/balances → show_name     「这个账号实际能用哪些模型」：GLM-5.4
+```
+
+插件 1.0.6 及之前只按目录建模型列表，且 `assemble.loadModels` 用
+`config.models`（默认 `['GLM-5.3-Flash','GLM-5.3']`）对目录**再求一次交集**。
+结果：上游给每个账号发了 1 亿 GLM-5.4 权益，模型选择器里却**永远没有它** ——
+既不在目录里，也不在配置白名单里。权益是可用性的真话，目录不是。
+
+同时发现**版本闸门是分模型的**：GLM-5.4 在 3.19.0 下被「200 + code:0」静默
+丢弃，≥ 4.0.0 才出流（同版本下 GLM-5.3-Flash 正常，四号全部 pong）。
+1.0.6 的全局下限对老模型够用，对新模型不够。
+
+### 修复
+
+- `model-catalog.js` 新增 `mergeModelSources`：生效目录 = **目录 ∪ 权益**，
+  权益-only 的 id 从兜底表补元数据；`config.models` 显式数组仍是白名单
+  （交集为空回退全量，与旧语义一致）。
+- `config.models` 默认改 **`'auto'`**（跟随上游全集）。旧配置里的显式数组
+  不受影响；没写过的 profile 直接拿到 GLM-5.4。
+- `upstream-api.js` 新增 `fetchEntitledModels`（权益桶 → 模型 + 余量，同名求和）
+  与 `resolveModelCatalog`（一次拉两路 + 合并），CLI / 状态工具 / 宿主共用。
+- `upstream.js` 兜底表补 GLM-5.4（`minAppVersion: '4.0.0'`）；新增
+  `modelMinAppVersion`；`zcodeVersionGatedAppVersion` 支持**分模型**下限，
+  推理请求按模型抬版本，老模型请求头不变。
+- 可见性：CLI 新增 `models` 命令（两路来源 + 生效目录并排），
+  `probe` 改用生效目录校验（否则 GLM-5.4 会被判「未知模型」），
+  状态工具新增 `upstreamCatalog` / `entitledModels` / `modelsConfig` 三路视图。
+- CLI（probe/claim/status/models）独立运行时也抬版本下限：宿主有 assemble
+  挂载流程，CLI 没有 —— 不补的话 CLI probe 一直用编译期常量，而全局闸门
+  已被官方再次抬高（2026-12-05：3.19.0 → 官方最新 4.1.2 之间，3.19.0 开始
+  静默丢弃）。
+
+### ⚠ 不要改回去
+
+- **不要把生效目录改回「只看 builtinModels」。** 上游目录与权益**不同步是常态**
+  （新模型先发权益、后进目录），交集会永久挡住新模型。
+- **不要把 `config.models` 默认改回数组。** 数组一旦写死，下一个新模型重演本例；
+  要藏模型请显式设数组（白名单语义保留）。
+- **不要删 `minAppVersion`。** 「3.19.0 全局够用」只对 3.19.0 时代的模型成立；
+  新模型的版本闸门跟着模型走，静默丢弃不报错，没有这条只会变成
+  「权益明明有、对话总是空」的无头案。
+- 兜底表的 GLM-5.4 `supportsImage: false` 是**保守值**（目录未收录、vision 未知），
+  不是断言；上游目录哪天收录了 GLM-5.4，以目录为准自动覆盖。
+
+
 ## 1.0.6 — issue #9 / PR #10：推理端点版本闸门（静默确认）被误判成额度用尽
 
 ### 根因（抓包消融，230 会话 / 522 文件）

@@ -126,6 +126,28 @@ test('先不带 captcha 探测；被 3007 拒后才产出并重试', async () =>
   assert.equal(result.accountId, 'acct-a')
 })
 
+test('推理请求头带版本门控；GLM-5.4 按模型抬到 4.0.0（2026-12-05 消融）', async () => {
+  const seen = []
+  const fetchImpl = async (_url, init) => {
+    seen.push(init.headers)
+    return response(200, textStream())
+  }
+  const minter = fakeMinter()
+  const client = new ZcodePlanClient({ pool: fakePool(), minter, fetchImpl })
+
+  /** 老模型：全局下限 3.19.0。 */
+  await client.call({ options: { ...baseOptions, model: 'GLM-5.3-Flash' } })
+  assert.equal(seen.at(-1)['X-ZCode-App-Version'], '3.19.0')
+
+  /** GLM-5.4：3.19.0 下被静默丢弃，必须 ≥ 4.0.0 —— 分模型下限只影响这一个请求。 */
+  await client.call({ options: { ...baseOptions, model: 'GLM-5.4' } })
+  assert.equal(seen.at(-1)['X-ZCode-App-Version'], '4.0.0')
+
+  /** 钉定形态同样生效（`<base>@acct:` 剥离后查表）。 */
+  await client.call({ options: { ...baseOptions, model: 'GLM-5.4@acct:acct-a' } })
+  assert.equal(seen.at(-1)['X-ZCode-App-Version'], '4.0.0')
+})
+
 test('已知需要 captcha 时直接带上（省掉一次 3007 往返）', async () => {
   const seen = []
   let call = 0
