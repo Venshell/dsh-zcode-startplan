@@ -88,7 +88,9 @@ test('Config 校验：默认 channel 是 cn，且未写时也补齐', () => {
 
 test('Config 其余字段：默认值补齐 + 非法值报错', () => {
   const defaults = Config({})
-  assert.deepEqual(defaults.models, ['GLM-5.3-Flash', 'GLM-5.3'])
+  /** 1.0.7 起默认 'auto'（跟随上游：目录 ∪ 权益）；显式数组才是白名单。 */
+  assert.equal(defaults.models, 'auto')
+  assert.deepEqual(Config({ models: ['GLM-5.4'] }).models, ['GLM-5.4'])
   assert.deepEqual(defaults.captcha, { mode: 'cdp', debugPort: 9229, origin: 'https://zcode.z.ai/' })
   assert.deepEqual(defaults.endpoint, { enabled: false, port: 17899 })
   assert.equal(defaults.statusTool, true)

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { buildZcodeHeaders, compareZcodeAppVersion, nextUtc8DayStartMs, resetGatedMinAppVersion, toEpochMs, zcodeVersionGatedAppVersion, ZCODE_VERSION_GATED_MIN_APP_VERSION } from '../lib/upstream.js'
+import { buildZcodeHeaders, compareZcodeAppVersion, modelMinAppVersion, nextUtc8DayStartMs, resetGatedMinAppVersion, toEpochMs, zcodeVersionGatedAppVersion, ZCODE_VERSION_GATED_MIN_APP_VERSION, ZCODE_FALLBACK_MODELS } from '../lib/upstream.js'
+import { mergeModelSources } from '../lib/model-catalog.js'
 import {
   classifyUpstreamError,
   concurrencyRetryDelayMs,
@@ -338,4 +339,70 @@ test('版本门控: 点分版本比较（缺失段按 0）', () => {
   assert.equal(compareZcodeAppVersion('3.16.3', '3.16.3'), 0)
   assert.equal(compareZcodeAppVersion('3.17', '3.16.3'), 1)
   assert.equal(compareZcodeAppVersion('3.16', '3.16.3'), -1)
+})
+
+test('分模型版本下限：GLM-5.4 要求 ≥ 4.0.0（3.19.0 被静默丢弃）', () => {
+  resetGatedMinAppVersion()
+  /**
+   * 2026-12-05 消融：GLM-5.4 有 1 亿权益余额，但推理请求 app_version=3.19.0
+   * 时返回 200 + code:0 静默空体；4.0.0 出 SSE（pong）。版本闸门**分模型**。
+   */
+  assert.equal(modelMinAppVersion('GLM-5.4'), '4.0.0')
+  assert.equal(modelMinAppVersion('GLM-5.3-Flash'), '3.19.0')
+  assert.equal(modelMinAppVersion('GLM-5.3'), '3.19.0')
+  /** 钉定后缀剥离 + 大小写不敏感。 */
+  assert.equal(modelMinAppVersion('glm-5.4@acct:e0a5a1f6'), '4.0.0')
+  /** 未知模型 → undefined（退回全局下限）。 */
+  assert.equal(modelMinAppVersion('不存在的模型'), undefined)
+  assert.equal(modelMinAppVersion(undefined), undefined)
+
+  /** 全局下限 3.19.0 + 模型下限 4.0.0 → 推理请求用 4.0.0。 */
+  const cred = { app_version: '3.14.3' }
+  assert.equal(zcodeVersionGatedAppVersion(cred, modelMinAppVersion('GLM-5.4')), '4.0.0')
+  /** 老模型不受影响：仍用全局下限。 */
+  assert.equal(zcodeVersionGatedAppVersion(cred, modelMinAppVersion('GLM-5.3-Flash')), ZCODE_VERSION_GATED_MIN_APP_VERSION)
+  /** 模型下限低于全局下限时取较大者（不降级）。 */
+  assert.equal(zcodeVersionGatedAppVersion(cred, '3.0.1'), ZCODE_VERSION_GATED_MIN_APP_VERSION)
+  /** 脏的模型下限被忽略（防注入）。 */
+  assert.equal(zcodeVersionGatedAppVersion(cred, '4.0.0\r\nX-Injected: 1'), ZCODE_VERSION_GATED_MIN_APP_VERSION)
+  /** 凭据版本更高时优先凭据。 */
+  assert.equal(zcodeVersionGatedAppVersion({ app_version: '5.0.0' }, modelMinAppVersion('GLM-5.4')), '5.0.0')
+})
+
+test('模型合并：目录 ∪ 权益（GLM-5.4 只在权益里出现）', () => {
+  const remote = [
+    { id: 'GLM-5.3', name: 'GLM-5.3', contextWindow: 1_000_000, maxTokens: 128_000, supportsImage: false },
+    { id: 'GLM-5.3-Flash', name: 'GLM-5.3-Flash', contextWindow: 1_000_000, maxTokens: 128_000, supportsImage: true },
+  ]
+  const entitled = [{ id: 'GLM-5.4', availableUnits: 100_000_000, totalUnits: 100_000_000 }]
+
+  /** 'auto'（默认）：目录 ∪ 权益，权益-only 的 id 用兜底表补元数据。 */
+  const auto = mergeModelSources({ remote, entitled, whitelist: 'auto', fallback: ZCODE_FALLBACK_MODELS })
+  assert.deepEqual(auto.map((model) => model.id), ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4'])
+  const glm54 = auto.find((model) => model.id === 'GLM-5.4')
+  assert.equal(glm54.minAppVersion, '4.0.0', '权益-only 模型从兜底表拿到分模型版本下限')
+  assert.equal(glm54.entitledUnits, 100_000_000)
+  assert.equal(glm54.reasoningLevels !== undefined, true, '元数据完整，宿主选档不炸')
+
+  /** 显式数组 = 白名单（交集）；交集为空回退全量。 */
+  const filtered = mergeModelSources({ remote, entitled, whitelist: ['GLM-5.3-Flash'], fallback: ZCODE_FALLBACK_MODELS })
+  assert.deepEqual(filtered.map((model) => model.id), ['GLM-5.3-Flash'])
+  const full = mergeModelSources({ remote, entitled, whitelist: ['不存在'], fallback: ZCODE_FALLBACK_MODELS })
+  assert.equal(full.length, 3)
+
+  /** 目录与权益重叠：不产生重复行，权益量写进已有条目。 */
+  const overlap = mergeModelSources({
+    remote: [{ id: 'GLM-5.3-Flash', name: 'GLM-5.3-Flash' }],
+    entitled: [{ id: 'GLM-5.3-Flash', availableUnits: 5000 }],
+    whitelist: 'auto',
+  })
+  assert.deepEqual(overlap.map((model) => model.id), ['GLM-5.3-Flash'])
+  assert.equal(overlap[0].entitledUnits, 5000)
+
+  /** 无损 JSON：合并结果不得含 undefined 属性（状态工具深比较会拒）。 */
+  for (const entry of auto) {
+    assert.equal(JSON.parse(JSON.stringify(entry)).entitledUnits !== undefined, entry.entitledUnits !== undefined)
+  }
+  const sparse = mergeModelSources({ remote: [], entitled: [{ id: 'X' }], whitelist: 'auto' })
+  assert.equal('entitledUnits' in sparse[0], false)
 })

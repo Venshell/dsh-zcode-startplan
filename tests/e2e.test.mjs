@@ -238,7 +238,8 @@ test('Config 校验：非法 captcha.mode / debugPort 被拒，合法值补齐�
 
   const good = Config({ captcha: { debugPort: 9333 } })
   assert.deepEqual(good.captcha, { mode: 'cdp', debugPort: 9333, origin: 'https://zcode.z.ai/' })
-  assert.deepEqual(good.models, ['GLM-5.3-Flash', 'GLM-5.3'])
+  /** 1.0.7 起默认 'auto'：跟随上游（目录 ∪ 权益），白名单改显式数组。 */
+  assert.equal(good.models, 'auto')
   assert.equal(resolveConfig(undefined).provider, 'zcode-start-plan')
 })
 

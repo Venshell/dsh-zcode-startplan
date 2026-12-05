@@ -27,9 +27,6 @@
 import { assemble } from './lib/assemble.js'
 import { LOGIN_CHANNELS } from './lib/upstream-api.js'
 
-/** 默认模型列表（同时作为 Config 的默认值来源）。 */
-const DEFAULT_MODELS = Object.freeze(['GLM-5.3-Flash', 'GLM-5.3'])
-
 /** 插件名（Cordis 用它标识 fiber）。 */
 export const name = 'zcode-start-plan'
 
@@ -67,8 +64,16 @@ const DEFAULT_CONFIG = Object.freeze({
   /** DSH 里的路由名；模型选择器里显示为 `<displayName>`。 */
   provider: PROVIDER,
   displayName: 'ZCode Start Plan（赠送免费 plan）',
-  /** 暴露给 DSH 的模型 id 列表（与上游模型目录求交集；拉不到时直接用这份）。 */
-  models: DEFAULT_MODELS,
+  /**
+   * 暴露给 DSH 的模型列表（1.0.7 起默认 **`'auto'`**）。
+   *
+   * - `'auto'`（默认）：跟随上游全集 —— `client/configs → builtinModels` 目录
+   *   ∪ `billing/balances → show_name` 权益模型。目录与权益不同步（GLM-5.4 只
+   *   在权益里出现），交集式白名单会把新模型永久挡在选择器外面。
+   * - 显式字符串数组：白名单语义（与目录求交集；交集为空时回退全量，
+   *   与 1.0.6 行为一致）。想在 UI 里藏掉某些模型时用。
+   */
+  models: 'auto',
   /**
    * 为每个启用账号注册一个独立的 provider 栏位（像 workbuddy 一样一栏一个
    * 账号，路由名 `<provider>-acct-<账号id>`、显示名「ZCode Start Plan · 昵称」），
@@ -180,8 +185,9 @@ export function resolveConfig(raw) {
   out.endpoint = { ...DEFAULT_CONFIG.endpoint, ...(src.endpoint ?? {}) }
   out.openaiGateway = { ...DEFAULT_CONFIG.openaiGateway, ...(src.openaiGateway ?? {}) }
   out.autoClaim = { ...DEFAULT_CONFIG.autoClaim, ...(src.autoClaim ?? {}) }
-  if (src.models === undefined || src.models === null) out.models = [...DEFAULT_CONFIG.models]
-  else if (Array.isArray(src.models)) out.models = src.models.length > 0 ? src.models.slice() : [...DEFAULT_CONFIG.models]
+  if (src.models === undefined || src.models === null) out.models = 'auto'
+  else if (src.models === 'auto') out.models = 'auto'
+  else if (Array.isArray(src.models)) out.models = src.models.length > 0 ? src.models.slice() : 'auto'
   /** 0.3.0 的 `pinnedAccounts` 同义更名：旧名仍被接受，新名优先。 */
   if (src.accountProviders === undefined && typeof src.pinnedAccounts === 'boolean') {
     out.accountProviders = src.pinnedAccounts
@@ -263,8 +269,8 @@ export function validateConfig(value) {
   if (typeof out.provider !== 'string' || out.provider.trim().length === 0) {
     throw new Error('config.provider 必须是非空字符串')
   }
-  if (!Array.isArray(out.models) || !out.models.every((id) => typeof id === 'string')) {
-    throw new Error('config.models 必须是字符串数组')
+  if (out.models !== 'auto' && (!Array.isArray(out.models) || !out.models.every((id) => typeof id === 'string'))) {
+    throw new Error('config.models 必须是 "auto" 或字符串数组')
   }
   if (typeof out.accountProviders !== 'boolean') {
     throw new Error('config.accountProviders 必须是布尔值')
@@ -332,7 +338,7 @@ export function validateConfig(value) {
 export const Config = makeConfigSchema(validateConfig, {
   provider: DEFAULT_CONFIG.provider,
   displayName: DEFAULT_CONFIG.displayName,
-  models: [...DEFAULT_CONFIG.models],
+  models: DEFAULT_CONFIG.models === 'auto' ? 'auto' : [...DEFAULT_CONFIG.models],
   accountProviders: DEFAULT_CONFIG.accountProviders,
   selectionOrder: DEFAULT_CONFIG.selectionOrder,
   headTimeoutMs: DEFAULT_CONFIG.headTimeoutMs,

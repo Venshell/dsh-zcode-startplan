@@ -20,11 +20,32 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { AccountPool, SqliteStore, resolveDbFile, resolveDataDir } from '../lib/pool.js'
-import { beginZcodeLogin, fetchBalance, fetchCaptchaConfig, fetchClaimablePlans, fetchModels, claimPlan, reportActivation, resolveLoginChannel, LOGIN_CHANNELS } from '../lib/upstream-api.js'
+import { beginZcodeLogin, fetchBalance, fetchCaptchaConfig, fetchClaimablePlans, fetchModels, claimPlan, reportActivation, resolveLoginChannel, LOGIN_CHANNELS, resolveModelCatalog } from '../lib/upstream-api.js'
 import { CaptchaMinter } from '../lib/captcha/minter.js'
 import { ZcodePlanClient } from '../lib/plan-client.js'
 import { checkModelId } from '../lib/model-catalog.js'
-import { generateDeviceMid } from '../lib/upstream.js'
+import { generateDeviceMid, setGatedMinAppVersion, currentGatedMinAppVersion } from '../lib/upstream.js'
+import { fetchLatestClientVersion } from '../lib/version-probe.js'
+
+/**
+ * CLI 独立运行也把版本门控下限抬到官方最新（宿主由 assemble 在挂载时做，
+ * CLI 没有挂载流程 —— 不补这一步，CLI probe 用的还是编译期常量 3.19.0，
+ * 而全局闸门已被官方抬过（2026-12-05 实测：3.19.0 开始静默丢弃）。
+ *
+ * 有 1 天进程内缓存（version-probe），同天多次调用近乎零开销；
+ * 探测失败不阻断诊断，沿用当前下限。
+ */
+async function raiseGateFloor() {
+  try {
+    const version = await fetchLatestClientVersion()
+    if (version === undefined) return `探测失败，沿用 ${currentGatedMinAppVersion()}`
+    const before = currentGatedMinAppVersion()
+    const after = setGatedMinAppVersion(version)
+    return after === before ? `官方最新 ${version}，沿用 ${after}` : `官方最新 ${version}，从 ${before} 抬到 ${after}`
+  } catch {
+    return `探测异常，沿用 ${currentGatedMinAppVersion()}`
+  }
+}
 
 const args = process.argv.slice(2)
 const command = args[0] ?? 'help'
@@ -218,6 +239,7 @@ async function cmdStatus() {
    * 15s 看门狗 —— 旧实现会在打印完账号列表后**以退出码 0 静默截断**。
    */
   clearExitWatchdog()
+  log(`版本门控下限：${await raiseGateFloor()}`)
   const { store, pool } = await openPool()
   try {
     const entries = printAccounts(pool)
@@ -242,8 +264,11 @@ async function cmdStatus() {
     const first = entries[0]
     if (first !== undefined) {
       const models = await fetchModels(first.credential)
+      const entitled = await resolveModelCatalog(first.credential, { whitelist: 'auto' })
       log('')
       log(`上游模型目录${models === undefined ? '（不可达，用兜底表）' : ''}：${(models ?? []).map((model) => model.id).join(', ') || '（空）'}`)
+      log(`权益模型（billing → show_name）：${entitled.entitled.map((item) => item.id).join(', ') || '（空）'}`)
+      log(`生效目录（目录 ∪ 权益）：${entitled.effective.map((model) => model.id).join(', ') || '（空）'}`)
       const config = await fetchCaptchaConfig(first.credential)
       log(`服务端 captcha 配置：${config === undefined ? '（不可达，用兜底值）' : JSON.stringify(config)}`)
     }
@@ -255,9 +280,57 @@ async function cmdStatus() {
   }
 }
 
+/**
+ * `models`：把上游**两路**模型来源 + 合并后的生效目录摆在一起（1.0.7）。
+ *
+ * ## 为什么单独一条命令
+ *
+ * 「模型选择器里为什么没有 X」要对着上游原始数据看：
+ * - `client/configs → builtinModels`：客户端认识的模型（目录）；
+ * - `billing/balances → show_name`：这个账号实际可用的模型（权益）。
+ * 两者不同步 —— GLM-5.4 只在权益里（2026-12-05），只看目录会误判「不可用」。
+ * 生效目录 = 目录 ∪ 权益（`config.models` 白名单过滤后）。
+ */
+async function cmdModels() {
+  clearExitWatchdog()
+  log(`版本门控下限：${await raiseGateFloor()}`)
+  const { store, pool } = await openPool()
+  try {
+    const entries = pool.list({ withCredentials: true }).filter((entry) => entry.enabled)
+    if (entries.length === 0) {
+      warn('账号池为空。先运行 login。')
+      process.exitCode = 1
+      return
+    }
+    const first = entries[0]
+    const { remote, entitled, effective } = await resolveModelCatalog(first.credential, { whitelist: 'auto' })
+    log(`── 目录（client/configs → builtinModels，${remote.length} 个）──`)
+    for (const model of remote) {
+      log(`  ${model.id}  ctx=${model.contextWindow} max=${model.maxTokens} image=${model.supportsImage} levels=${JSON.stringify(model.reasoningLevels ?? [])}`)
+    }
+    log(`── 权益（billing/balances → show_name，${entitled.length} 个）──`)
+    for (const item of entitled) {
+      log(`  ${item.id}  可用=${item.availableUnits ?? '?'}/${item.totalUnits ?? '?'}`)
+    }
+    log(`── 生效目录（目录 ∪ 权益，${effective.length} 个）──`)
+    for (const model of effective) {
+      const extra = [
+        model.entitledUnits !== undefined ? `权益可用=${model.entitledUnits}` : '',
+        model.minAppVersion !== undefined ? `版本≥${model.minAppVersion}` : '',
+      ].filter(Boolean).join('  ')
+      log(`  ${model.id}${extra.length > 0 ? `  ${extra}` : ''}`)
+    }
+    log('')
+    log(`（生效目录即模型选择器列表；config.models='auto' 时不做过滤，数组时按白名单取交集）`)
+  } finally {
+    store.close()
+  }
+}
+
 async function cmdProbe() {
   /** ⚠ captcha mint 可达 75s + 退避重试，必然超过 15s 看门狗（见 EXIT_WATCHDOG_MS 注释）。 */
   clearExitWatchdog()
+  log(`版本门控下限：${await raiseGateFloor()}`)
   const model = option('model', 'GLM-5.3-Flash')
   const { store, pool } = await openPool()
   const minter = new CaptchaMinter({ debugPort: resolveCdpPort(option('port')), log: warn })
@@ -271,9 +344,11 @@ async function cmdProbe() {
      * ⚠ 模型名先按目录校验（0.10.0 审计 S6）：拼错一个字母 → 上游回 200 零内容 →
      * `plan-client` 判定「该账号×模型当日用尽」→ **账号被标限流到当日**。
      * probe 是诊断命令，不该反过来污染账号状态。
+     * 校验用**生效目录**（1.0.7 = 目录 ∪ 权益）：GLM-5.4 只在权益里出现，
+     * 只按 builtinModels 校验会把可用模型误判为「未知模型」。
      */
     const first = pool.list({ withCredentials: true })[0]
-    const catalog = first === undefined ? [] : (await fetchModels(first.credential)) ?? []
+    const catalog = first === undefined ? [] : (await resolveModelCatalog(first.credential, { whitelist: 'auto' })).effective
     const check = checkModelId(model, catalog)
     if (!check.ok) {
       warn(`✗ ${check.reason}（可用：${check.available.join(', ') || '无'}）`)
@@ -364,6 +439,7 @@ async function cmdCaptcha() {
 async function cmdClaim() {
   /** ⚠ 逐账号逐 plan mint captcha（每个最长 ~75s），必须取消看门狗。 */
   clearExitWatchdog()
+  warn(`版本门控下限：${await raiseGateFloor()}`)
   const { store, pool } = await openPool()
   const minter = new CaptchaMinter({ debugPort: resolveCdpPort(option('port')), log: warn })
   try {
@@ -443,6 +519,7 @@ function cmdHelp() {
   node bin/cli.mjs import <文件> [--name 备注] 从含 JWT 的文件导入账号
   node bin/cli.mjs list                       账号列表（脱敏，含来源渠道）
   node bin/cli.mjs status                     账号 + 余额 + 上游模型目录 + captcha 配置
+  node bin/cli.mjs models                    上游两路模型来源（目录/权益）+ 生效目录
   node bin/cli.mjs probe [--model M]          真发一条最小请求，验证全链路
   node bin/cli.mjs claim                      领取当日额度（需要 captcha 载体）
   node bin/cli.mjs captcha [--port 9229]      单独产出一次 captcha（诊断）
@@ -467,6 +544,7 @@ const handlers = {
   import: cmdImport,
   list: cmdList,
   status: cmdStatus,
+  models: cmdModels,
   probe: cmdProbe,
   captcha: cmdCaptcha,
   claim: cmdClaim,
