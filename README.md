@@ -4,6 +4,10 @@
 
 - **多账号池**：自动选号（默认**快过期先用**）、账号级限流标记、余额与到期时间可视化
 - **每账号一个模型栏位**：固定吃该账号额度；另有「统一选号」自动换号栏
+- **模型目录跟随上游**（1.0.7）：生效目录 = `client/configs` 目录 **∪** `billing/balances` 权益模型。
+  两个端点**不同步是常态**（GLM-5.4 先发权益、后进目录），只看目录会让「权益明明有、
+  选择器里却没有」；版本闸门同时改为**分模型**（新模型可以要求更高的客户端版本，
+  不满足时上游是 `200 + code:0` 静默丢弃，不报错）
 - **双渠道登录**：`bigmodel`（智谱）/ `zai`（Z.AI），面板内直接发起设备授权
 - **面板内领取赠送额度**：自动探测活动（marketing/touch）、一键领取、可选自动领取
 - **本地 OpenAI 兼容端点**：Codex / Cline / Chatbox 等客户端直接用账号池额度；
@@ -51,9 +55,41 @@
 
    > 调试端口**日常对话不需要**——captcha 按需触发，只有领取是硬性要求。
 
-CLI：`node bin/cli.mjs login | list | status | probe | claim | captcha`。
+CLI：`node bin/cli.mjs login | list | status | models | probe | claim | captcha`。
 
 会话里说「看一下 zcode start plan 的状态」触发 `zcode_start_plan_status` 工具。
+
+## 模型列表（1.0.7）
+
+模型选择器里那份列表 = **目录 ∪ 权益**：
+
+| 来源 | 端点 | 说的是 |
+|---|---|---|
+| 目录 | `client/configs → builtinModels` | 「客户端**认识**哪些模型」，元数据最全 |
+| 权益 | `billing/balances → show_name` | 「这个账号**实际能用**哪些模型」，可用性的真话 |
+| 生效 | 两者合并，再按 `config.models` 过滤 | 宿主真正拿到的列表 |
+
+两个端点**不同步是常态**：新模型先发权益、后进目录。2026-12-05 实测 GLM-5.4
+只在权益里（每个账号 1 亿），而 `builtinModels` 里只有 GLM-5.3 系 —— 1.0.6 及之前
+只按目录建列表，于是「额度到手、选择器里永远没有」。
+
+诊断「为什么选择器里没有某个模型」：
+
+```powershell
+node bin/cli.mjs models      # 三路并排：目录 / 权益 / 生效
+```
+
+`config.models` 两种形态：
+
+- **`auto`（默认）**：跟随上游全集，新模型自动出现 —— 建议保持；
+- **字符串数组**：白名单，与生效目录求交集（交集为空回退全量）。想**藏掉**
+  某些模型时才用；写死数组等于把下一个新模型永久挡在外面。
+
+> ⚠ **版本闸门是分模型的。** 客户端版本不足以让新模型出流时，上游返回
+> `HTTP 200 + {"code":0}` 空体（**静默丢弃**，不报错、不报额度），看起来就像
+> 「没有回复」。GLM-5.4 要求 ≥ `4.0.0`，3.19.0 下必被丢弃；插件内置了分模型下限表
+> 并在推理请求里按模型抬版本，老模型请求头不变。遇到「权益明明有、对话总是空」，
+> 先跑 `node bin/cli.mjs probe`。
 
 ## 配置（`cordis.patch.yml`）
 
@@ -63,7 +99,7 @@ CLI：`node bin/cli.mjs login | list | status | probe | claim | captcha`。
       name: dsh-zcode-startplan
       config:
         provider: zcode-start-plan      # DSH 路由名，不能重名
-        models: [GLM-5.3, GLM-5.3-Flash]
+        models: auto                    # auto = 跟随上游（目录 ∪ 权益）；数组 = 白名单
         accountProviders: true          # 每账号一个模型栏位
         selectionOrder: expiry          # expiry（快过期先用）| manual（置顶优先）
         channel: bigmodel               # 登录渠道默认值
