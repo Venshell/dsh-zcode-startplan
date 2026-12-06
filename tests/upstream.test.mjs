@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { buildZcodeHeaders, compareZcodeAppVersion, modelMinAppVersion, nextUtc8DayStartMs, resetGatedMinAppVersion, toEpochMs, zcodeVersionGatedAppVersion, ZCODE_VERSION_GATED_MIN_APP_VERSION, ZCODE_FALLBACK_MODELS } from '../lib/upstream.js'
 import { mergeModelSources } from '../lib/model-catalog.js'
+import { resolveModelCatalog } from '../lib/upstream-api.js'
 import {
   classifyUpstreamError,
   concurrencyRetryDelayMs,
@@ -367,6 +368,62 @@ test('分模型版本下限：GLM-5.4 要求 ≥ 4.0.0（3.19.0 被静默丢弃�
   assert.equal(zcodeVersionGatedAppVersion(cred, '4.0.0\r\nX-Injected: 1'), ZCODE_VERSION_GATED_MIN_APP_VERSION)
   /** 凭据版本更高时优先凭据。 */
   assert.equal(zcodeVersionGatedAppVersion({ app_version: '5.0.0' }, modelMinAppVersion('GLM-5.4')), '5.0.0')
+})
+
+test('resolveModelCatalog：billing 失败 → entitledOk=false，绝不让缩水目录冒充完整结果', async () => {
+  /** 唯一 jwt 避开 upstream-api 的模块级 client/configs 缓存（60s TTL）。 */
+  const credential = { zcode_jwt: `jwt-${Date.now()}-${Math.random()}`, device_mid: 'dev-1', app_version: '4.0.0' }
+  const configsBody = {
+    data: {
+      builtinModels: {
+        0: { modelId: 'GLM-5.3', contextWindow: 1000000, maxCompletionTokens: 128000 },
+        1: { modelId: 'GLM-5.3-Flash', contextWindow: 1000000, maxCompletionTokens: 128000, capabilities: { vision: true } },
+      },
+    },
+  }
+  const fetchImpl = async (url) => {
+    const target = String(url)
+    if (target.includes('/client/configs')) {
+      return new Response(JSON.stringify(configsBody), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (target.includes('/billing/balance')) {
+      return new Response('boom', { status: 500 })
+    }
+    throw new Error(`未预期的上游请求：${target}`)
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const { remote, entitled, effective, entitledOk } = await resolveModelCatalog(credential, { whitelist: 'auto' })
+    assert.equal(entitledOk, false, 'billing 500 → 权益数据缺失')
+    assert.equal(entitled.length, 0)
+    assert.deepEqual(effective.map((m) => m.id), ['GLM-5.3', 'GLM-5.3-Flash'], '缩水目录仍会返回（调用方负责不缓存）')
+    assert.equal(remote.length, 2)
+  } finally {
+    globalThis.fetch = original
+  }
+
+  /** billing 正常 → GLM-5.4 进生效目录，entitledOk=true。 */
+  const fetchOk = async (url) => {
+    const target = String(url)
+    if (target.includes('/client/configs')) {
+      return new Response(JSON.stringify(configsBody), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (target.includes('/billing/balance')) {
+      return new Response(JSON.stringify({ data: { balances: [{ show_name: 'GLM-5.4', unit_type: 'token', total_units: 100000000, available_units: 50905067 }] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    throw new Error(`未预期的上游请求：${target}`)
+  }
+  globalThis.fetch = fetchOk
+  try {
+    const { effective, entitledOk } = await resolveModelCatalog(credential, { whitelist: 'auto' })
+    assert.equal(entitledOk, true)
+    assert.deepEqual(effective.map((m) => m.id), ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4'])
+    const glm54 = effective.find((m) => m.id === 'GLM-5.4')
+    assert.equal(glm54.entitledUnits, 50905067)
+  } finally {
+    globalThis.fetch = original
+  }
 })
 
 test('模型合并：目录 ∪ 权益（GLM-5.4 只在权益里出现）', () => {
