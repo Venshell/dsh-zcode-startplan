@@ -18,6 +18,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { fetchMigrationHintModels, resolveModelCatalog } from '../lib/upstream-api.js'
+import { planCatalogCache } from '../lib/model-catalog.js'
 
 const CREDENTIAL = { zcode_jwt: 'jwt-probe', device_mid: 'dev-probe', app_version: '4.1.2' }
 
@@ -141,7 +142,12 @@ test('resolveModelCatalog: 权益接口挂掉时，迁移提示仍让 GLM-5.4 �
   const catalog = await resolveModelCatalog(CREDENTIAL, { whitelist: 'auto', fetchImpl })
 
   assert.deepEqual(catalog.remote.map((model) => model.id), ['GLM-5.3', 'GLM-5.3-Flash'])
+  /**
+   * ⚠ `entitled` 仍是空数组（调用方不必到处判 undefined），但 `entitledOk`
+   * 必须为 `false` —— 这是「失败」与「成功但没桶」的唯一区别（1.0.9）。
+   */
   assert.deepEqual(catalog.entitled, [], '权益拉取失败 = 空数组，不是抛错')
+  assert.equal(catalog.entitledOk, false, '但要能分辨出「没取到」')
   assert.deepEqual(catalog.hinted, ['GLM-5.4'])
   assert.deepEqual(catalog.effective.map((model) => model.id), ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4'])
 
@@ -218,4 +224,72 @@ test('resolveModelCatalog: 显式白名单对三路一起生效（交集，空�
   const empty = await resolveModelCatalog(CREDENTIAL, { whitelist: ['不存在的模型'], fetchImpl: fetch2 })
   assert.equal(empty.effective.length, 3, '交集为空回退全量（与 1.0.6 语义一致）')
   void fetch2
+})
+
+/**
+ * ── 1.0.9：权益「没取到」不能变成一份被缓存的缩水目录 ──
+ *
+ * 这组测试守的是**缓存策略**，不是合并逻辑。1.0.7/1.0.8 的 bug 完全在
+ * `assemble` 的缓存判定里，所以当时加的单测（只测 `resolveModelCatalog`）
+ * 全绿却挡不住问题。故把判定抽成 `planCatalogCache` 后**直接对它断言**。
+ */
+
+test('planCatalogCache: 冷启动权益失败 → 兜底表补回权益-only 模型，并标记降级', () => {
+  /**
+   * 冷启动是最常见的触发场景，也正是 1.0.8 那个「比缓存少了几个 id」判据漏掉的：
+   * 缓存为空时没有 id 可比，缩水目录被当完整结果缓存满 10 分钟。
+   */
+  const shrunk = [{ id: 'GLM-5.3' }, { id: 'GLM-5.3-Flash' }]
+  const fallback = [{ id: 'GLM-5.4' }]
+  const plan = planCatalogCache({ effective: shrunk, entitledOk: false, fallback, cache: { value: undefined } })
+
+  assert.deepEqual(plan.value.map((m) => m.id), ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4'], '权益-only 模型不能消失')
+  assert.equal(plan.degraded, true, '必须标记降级，让 TTL 缩短以便自愈')
+  assert.equal(plan.notify, false)
+})
+
+test('planCatalogCache: 已有完整目录时权益失败 → 保留旧值，不让缩水结果覆盖', () => {
+  const complete = [{ id: 'GLM-5.3' }, { id: 'GLM-5.4' }]
+  const shrunk = [{ id: 'GLM-5.3' }]
+  const plan = planCatalogCache({ effective: shrunk, entitledOk: false, cache: { value: complete, degraded: false } })
+
+  assert.deepEqual(plan.value.map((m) => m.id), ['GLM-5.3', 'GLM-5.4'], '完整缓存不得被缩水结果覆盖')
+  assert.equal(plan.degraded, false)
+})
+
+test('planCatalogCache: 权益成功 → 采纳完整结果，id 集合变化时才通知宿主', () => {
+  const before = [{ id: 'GLM-5.3' }, { id: 'GLM-5.4' }]
+  const after = [{ id: 'GLM-5.3' }, { id: 'GLM-5.4' }, { id: 'GLM-5.4-Turbo' }]
+
+  const grown = planCatalogCache({ effective: after, entitledOk: true, cache: { value: before, degraded: false } })
+  assert.equal(grown.degraded, false)
+  assert.equal(grown.notify, true, '新增模型要通知宿重重拉')
+
+  const same = planCatalogCache({ effective: before, entitledOk: true, cache: { value: before, degraded: false } })
+  assert.equal(same.notify, false, '集合没变不该触发 commitRoutes')
+
+  /** 首轮（无旧值）不广播：宿主此时本来就在首次拉取。 */
+  const first = planCatalogCache({ effective: after, entitledOk: true, cache: { value: undefined } })
+  assert.equal(first.notify, false)
+})
+
+test('planCatalogCache: 从降级恢复且集合变化 → 通知宿主并清除降级标记', () => {
+  /**
+   * 降级期间靠兜底表补进来的权益-only 模型，恢复后若**真的不在权益里**就该消失
+   * （权益是真相），但 UI 必须被叫回来重拉，否则它一直显示降级那份过期目录。
+   */
+  const degradedValue = [{ id: 'GLM-5.3' }, { id: 'GLM-5.4' }]
+  const nowComplete = [{ id: 'GLM-5.3' }]
+  const plan = planCatalogCache({ effective: nowComplete, entitledOk: true, cache: { value: degradedValue, degraded: true } })
+
+  assert.equal(plan.degraded, false, '降级标记必须清掉，否则 TTL 永远短')
+  assert.equal(plan.notify, true, '集合从降级值变了，必须让 UI 重拉')
+  assert.deepEqual(plan.value.map((m) => m.id), ['GLM-5.3'], '权益是真相：确实没有就移除')
+})
+
+test('planCatalogCache: 从降级恢复且集合相同 → 不广播（避免无意义的 commitRoutes）', () => {
+  const same = [{ id: 'GLM-5.3' }, { id: 'GLM-5.4' }]
+  const plan = planCatalogCache({ effective: same, entitledOk: true, cache: { value: same, degraded: true } })
+  assert.equal(plan.degraded, false)
+  assert.equal(plan.notify, false)
 })
