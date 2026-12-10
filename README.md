@@ -4,9 +4,11 @@
 
 - **多账号池**：自动选号（默认**快过期先用**）、账号级限流标记、余额与到期时间可视化
 - **每账号一个模型栏位**：固定吃该账号额度；另有「统一选号」自动换号栏
-- **模型目录跟随上游**（1.0.8）：生效目录 = `client/configs` 目录 **∪** `billing/balances`
+- **模型目录跟随上游**（1.0.8，失败语义 1.0.9）：生效目录 = `client/configs` 目录 **∪** `billing/balances`
   权益模型 **∪** `draftModelMigration` 迁移提示。三者**不同步是常态**（GLM-5.4 先发权益、
   后进目录），只看目录会让「权益明明有、选择器里却没有」；权益接口挂掉时靠迁移提示兜底。
+  **权益取不到不再等于权益为空**（1.0.9）：这种降级目录不覆盖已有缓存、只缓存 60 秒
+  就重试，模型不会从选择器里「掉」到要重启才回来。
   版本闸门同时是**分模型**的（新模型可以要求更高的客户端版本，不满足时上游是
   `200 + code:0` 静默丢弃，不报错）
 - **思考档位真的生效**（1.0.8）：用户选的档位映射为 `output_config.effort` 发给上游
@@ -99,7 +101,7 @@ CLI：`node bin/cli.mjs login | list | status | models | probe | claim | captcha
 
 会话里说「看一下 zcode start plan 的状态」触发 `zcode_start_plan_status` 工具。
 
-## 模型列表（1.0.8）
+## 模型列表（1.0.9）
 
 模型选择器里那份列表 = **目录 ∪ 权益 ∪ 迁移提示**：
 
@@ -142,6 +144,10 @@ z.ai 都有）虽然返回 `glm-5.4`，但只有 `id / display_name / created_at
 node bin/cli.mjs models      # 四段并排：目录 / 权益 / 迁移提示 / 生效
 ```
 
+**先看「权益」那一行**（1.0.9）：如果它标着 `⚠ 本次没取到`，说明是 `billing` 查询失败
+（临时故障，插件会自动重试），**不是**这个账号真的没有额度 —— 这时「权益 0 个」
+不能当成结论。状态工具里的 `modelsEntitledOk` 字段说的是同一件事。
+
 `config.models` 两种形态：
 
 - **`auto`（默认）**：跟随上游全集，新模型自动出现 —— 建议保持；
@@ -172,6 +178,7 @@ node bin/cli.mjs models      # 四段并排：目录 / 权益 / 迁移提示 / �
         models: auto                    # auto = 跟随上游（目录 ∪ 权益 ∪ 迁移提示）；数组 = 白名单
         accountProviders: true          # 每账号一个模型栏位
         selectionOrder: expiry          # expiry（快过期先用）| manual（置顶优先）
+        modelCacheMs: 600000            # 目录缓存（完整结果的寿命；权益没取到时强制降到 60 秒）
         channel: bigmodel               # 登录渠道默认值
         captcha: { mode: cdp, debugPort: 9229, origin: 'https://zcode.z.ai/' }
         openaiGateway: { enabled: false, port: 17900, lan: false }

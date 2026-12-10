@@ -281,7 +281,7 @@ async function cmdStatus() {
 }
 
 /**
- * `models`：把上游**三路**模型来源 + 合并后的生效目录摆在一起（1.0.8）。
+ * `models`：把上游**三路**模型来源 + 合并后的生效目录摆在一起（1.0.8，失败可见性 1.0.9）。
  *
  * ## 为什么单独一条命令
  *
@@ -304,12 +304,19 @@ async function cmdModels() {
       return
     }
     const first = entries[0]
-    const { remote, entitled, hinted, effective } = await resolveModelCatalog(first.credential, { whitelist: 'auto' })
+    const { remote, entitled, hinted, effective, entitledOk } = await resolveModelCatalog(first.credential, { whitelist: 'auto' })
     log(`── 目录（client/configs → builtinModels，${remote.length} 个）──`)
     for (const model of remote) {
       log(`  ${model.id}  ctx=${model.contextWindow} max=${model.maxTokens} image=${model.supportsImage} levels=${JSON.stringify(model.reasoningLevels ?? [])}`)
     }
-    log(`── 权益（billing/balances → show_name，${entitled.length} 个）──`)
+    /**
+     * ⚠ 权益这一段必须自己报「取到没有」（1.0.9）。失败与「确实没有桶」都是 0 个，
+     * 光看行数分不出「billing 抖了」还是「真没额度」—— 而这两者的处置完全不同。
+     */
+    log(`── 权益（billing/balances → show_name，${entitled.length} 个${entitledOk ? '' : '，⚠ 本次没取到'}）──`)
+    if (!entitledOk) {
+      warn('billing 查询失败：上面 0 个不等于「没有权益」，生效目录可能缺权益-only 模型（插件会自动重试）')
+    }
     for (const item of entitled) {
       log(`  ${item.id}  可用=${item.availableUnits ?? '?'}/${item.totalUnits ?? '?'}`)
     }
@@ -523,7 +530,7 @@ function cmdHelp() {
   node bin/cli.mjs import <文件> [--name 备注] 从含 JWT 的文件导入账号
   node bin/cli.mjs list                       账号列表（脱敏，含来源渠道）
   node bin/cli.mjs status                     账号 + 余额 + 上游模型目录 + captcha 配置
-  node bin/cli.mjs models                    上游两路模型来源（目录/权益）+ 生效目录
+  node bin/cli.mjs models                    上游三路模型来源（目录/权益/迁移提示）+ 生效目录
   node bin/cli.mjs probe [--model M]          真发一条最小请求，验证全链路
   node bin/cli.mjs claim                      领取当日额度（需要 captcha 载体）
   node bin/cli.mjs captcha [--port 9229]      单独产出一次 captcha（诊断）
