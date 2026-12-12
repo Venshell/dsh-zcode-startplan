@@ -1,0 +1,42 @@
+name: Publish to npm
+
+# Trusted Publishing (OIDC): no npm token stored anywhere.
+# Register this workflow once in the package settings on npmjs.com:
+#   Organization or user: Venshell
+#   Repository: dsh-zcode-startplan
+#   Workflow filename: publish.yml
+#   Allow direct `npm publish` (not stage-only).
+# Then releasing is just: git tag v<version> && git push origin v<version>
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  id-token: write # required for npm trusted publishing OIDC exchange
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Verify tag matches package version
+        run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          echo "tag=$TAG_VERSION package.json=$PKG_VERSION"
+          test "$TAG_VERSION" = "$PKG_VERSION"
+
+      - run: npm run check
+      - run: npm test
+
+      - name: Publish
+        run: npm publish --access public
