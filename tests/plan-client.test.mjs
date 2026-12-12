@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ZcodePlanClient } from '../lib/plan-client.js'
-import { nextUtc8DayStartMs } from '../lib/upstream.js'
+import { currentGatedMinAppVersion, nextUtc8DayStartMs, resetGatedMinAppVersion } from '../lib/upstream.js'
+import { ZCODE_SITE_ORIGIN, resetVersionCache, resetVersionGateRefreshState } from '../lib/version-probe.js'
 
 const CREDENTIAL = { zcode_jwt: 'jwt-1', device_mid: 'dev-1', user_id: 'u-1' }
 
@@ -644,4 +645,262 @@ test('3012 的 RISK_BLOCKED 刻意**不在**回退名单里（换通道常常还
   assert.equal(isFallbackWorthyCode('QUOTA'), true)
   assert.equal(isFallbackWorthyCode('TIMEOUT'), true)
   assert.equal(isFallbackWorthyCode('AUTH'), false)
+})
+
+/**
+ * 失败触发版本强刷（issue #22）：启动预热只探一次，进程长跑期间闸门
+ * 抬高或启动探测失败，运行期下限就停在旧值。静默丢弃是闸门未通过的
+ * 明确信号 —— 此时强刷官方版本页，下限抬高才同账号重试一次。
+ *
+ * 版本页一律用远高于任何内置常量的 9.9.9 表示「官方已发新版」，
+ * 避免与内置常量抬升（如 PR #23）互相耦合。
+ */
+const resetVersionGateState = () => {
+  resetGatedMinAppVersion()
+  resetVersionCache()
+  resetVersionGateRefreshState()
+}
+
+const silentDropResponse = () =>
+  response(200, JSON.stringify({ code: 0, msg: '', logid: 'silent-1' }), 'application/json')
+
+const versionPageResponse = (version) => ({
+  ok: true,
+  status: 200,
+  headers: new Headers({ 'content-type': 'text/html' }),
+  text: async () =>
+    `<html><a href="https://cdn-zcode.z.ai/zcode/electron/releases/${version}/win32/ZCode-${version}-x64.exe">download</a></html>`,
+})
+
+const isVersionPageUrl = (url) => url === `${ZCODE_SITE_ORIGIN}/`
+
+test('静默丢弃 → 强刷官方版本抬高下限 → 同账号重试一次成功（captcha 重新 mint）', async () => {
+  resetVersionGateState()
+  try {
+    const pool = fakePool()
+    const seen = []
+    let versionFetches = 0
+    const fetchImpl = async (url, init) => {
+      if (isVersionPageUrl(url)) {
+        versionFetches += 1
+        return versionPageResponse('9.9.9')
+      }
+      seen.push(init.headers)
+      /** 先吃 3007 让本轮带上 captcha，再静默丢弃，验证重试不复用一次性 param。 */
+      if (seen.length === 1) return response(403, '{"code":3007}', 'application/json')
+      if (seen.length === 2) return silentDropResponse()
+      return response(200, textStream())
+    }
+    const minter = fakeMinter()
+    const client = new ZcodePlanClient({ pool, minter, fetchImpl })
+
+    const result = await client.call({ options: baseOptions })
+    assert.equal(result.accountId, 'acct-a', '同账号重试，不换号')
+    assert.equal(versionFetches, 1, '只强刷一次版本页')
+    assert.equal(seen.length, 3)
+    assert.equal(seen[2]['X-ZCode-App-Version'], '9.9.9', '重试请求带抬高后的版本')
+    assert.equal(seen[1]['x-aliyun-captcha-verify-param'], 'param-1')
+    assert.equal(seen[2]['x-aliyun-captcha-verify-param'], 'param-2', '重试必须重新 mint captcha')
+    assert.equal(currentGatedMinAppVersion(), '9.9.9')
+    assert.deepEqual(pool.list()[0].model_rate_limits, {}, '静默丢弃绝不打额度标记')
+  } finally {
+    resetVersionGateState()
+  }
+})
+
+test('静默丢弃 → 版本页没有更高版本 → 不重试，保留原静默丢弃报错', async () => {
+  resetVersionGateState()
+  try {
+    const floor = currentGatedMinAppVersion()
+    let inferenceCalls = 0
+    let versionFetches = 0
+    const fetchImpl = async (url) => {
+      if (isVersionPageUrl(url)) {
+        versionFetches += 1
+        return versionPageResponse(floor)
+      }
+      inferenceCalls += 1
+      return silentDropResponse()
+    }
+    const client = new ZcodePlanClient({ pool: fakePool(), minter: fakeMinter(), fetchImpl })
+
+    await assert.rejects(
+      () => client.call({ options: baseOptions }),
+      (error) => {
+        assert.equal(error.code, 'PROVIDER_ERROR')
+        assert.match(error.message, /静默确认/)
+        return true
+      },
+    )
+    assert.equal(versionFetches, 1)
+    assert.equal(inferenceCalls, 1, '下限没抬高就不重放请求')
+  } finally {
+    resetVersionGateState()
+  }
+})
+
+test('静默丢弃 → 版本页抓取失败 → 不重试，保留原静默丢弃报错', async () => {
+  resetVersionGateState()
+  try {
+    let inferenceCalls = 0
+    let versionFetches = 0
+    const client = new ZcodePlanClient({
+      pool: fakePool(),
+      minter: fakeMinter(),
+      fetchImpl: async () => {
+        inferenceCalls += 1
+        return silentDropResponse()
+      },
+      versionFetchImpl: async () => {
+        versionFetches += 1
+        throw new TypeError('fetch failed')
+      },
+    })
+
+    await assert.rejects(
+      () => client.call({ options: baseOptions }),
+      (error) => {
+        assert.equal(error.code, 'PROVIDER_ERROR')
+        assert.match(error.message, /静默确认/, '探测失败不能把原始错误换掉')
+        return true
+      },
+    )
+    assert.equal(versionFetches, 1)
+    assert.equal(inferenceCalls, 1)
+  } finally {
+    resetVersionGateState()
+  }
+})
+
+test('静默丢弃 → 版本抬高后重试仍静默 → 只重试一次，不循环强刷', async () => {
+  resetVersionGateState()
+  try {
+    let inferenceCalls = 0
+    let versionFetches = 0
+    const fetchImpl = async (url) => {
+      if (isVersionPageUrl(url)) {
+        versionFetches += 1
+        return versionPageResponse('9.9.9')
+      }
+      inferenceCalls += 1
+      return silentDropResponse()
+    }
+    const client = new ZcodePlanClient({ pool: fakePool(), minter: fakeMinter(), fetchImpl })
+
+    await assert.rejects(
+      () => client.call({ options: baseOptions }),
+      (error) => {
+        assert.equal(error.code, 'PROVIDER_ERROR')
+        assert.match(error.message, /app_version=9\.9\.9/, '终态报错带重试时用的新版本')
+        return true
+      },
+    )
+    assert.equal(inferenceCalls, 2, '原请求 + 一次重试')
+    assert.equal(versionFetches, 1, '第二次静默不再强刷')
+  } finally {
+    resetVersionGateState()
+  }
+})
+
+test('并发静默丢弃合并为一次版本页抓取，两个调用各自重试成功', async () => {
+  resetVersionGateState()
+  try {
+    let inferenceCalls = 0
+    let versionFetches = 0
+    let releaseVersionPage
+    const versionPageGate = new Promise((resolve) => {
+      releaseVersionPage = resolve
+    })
+    const fetchImpl = async (url, init) => {
+      if (isVersionPageUrl(url)) {
+        versionFetches += 1
+        await versionPageGate
+        return versionPageResponse('9.9.9')
+      }
+      inferenceCalls += 1
+      return init.headers['X-ZCode-App-Version'] === '9.9.9'
+        ? response(200, textStream())
+        : silentDropResponse()
+    }
+    const client = new ZcodePlanClient({ pool: fakePool(), minter: fakeMinter(), fetchImpl })
+
+    const first = client.call({ options: baseOptions })
+    const second = client.call({ options: baseOptions })
+    /** 等两个调用都撞上静默丢弃并进入强刷（版本页被闸门挂住）。 */
+    for (let i = 0; i < 50 && versionFetches === 0; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(versionFetches, 1, '并发失败只抓一次版本页')
+    releaseVersionPage()
+
+    const [firstResult, secondResult] = await Promise.all([first, second])
+    assert.equal(firstResult.accountId, 'acct-a')
+    assert.equal(secondResult.accountId, 'acct-a')
+    assert.equal(versionFetches, 1)
+    assert.equal(inferenceCalls, 4, '两个原请求 + 两个重试')
+  } finally {
+    resetVersionGateState()
+  }
+})
+
+test('强刷无果后冷却期内不再抓版本页，冷却过期后的失败再试', async () => {
+  resetVersionGateState()
+  try {
+    const floor = currentGatedMinAppVersion()
+    let nowMs = 1_000_000
+    let inferenceCalls = 0
+    let versionFetches = 0
+    const fetchImpl = async (url) => {
+      if (isVersionPageUrl(url)) {
+        versionFetches += 1
+        return versionPageResponse(floor)
+      }
+      inferenceCalls += 1
+      return silentDropResponse()
+    }
+    const client = new ZcodePlanClient({
+      pool: fakePool(),
+      minter: fakeMinter(),
+      fetchImpl,
+      now: () => nowMs,
+    })
+
+    await assert.rejects(() => client.call({ options: baseOptions }), (error) => error.code === 'PROVIDER_ERROR')
+    assert.equal(versionFetches, 1)
+
+    /** 冷却期内：直接沿用当前下限报错，不再打版本页。 */
+    nowMs += 30_000
+    await assert.rejects(() => client.call({ options: baseOptions }), (error) => error.code === 'PROVIDER_ERROR')
+    assert.equal(versionFetches, 1, '冷却期内不重复抓取')
+
+    /** 冷却过期：下一次疑似闸门失败重新尝试强刷。 */
+    nowMs += 31_000
+    await assert.rejects(() => client.call({ options: baseOptions }), (error) => error.code === 'PROVIDER_ERROR')
+    assert.equal(versionFetches, 2, '冷却过期后重试抓取')
+    assert.equal(inferenceCalls, 3, '每次都只发原请求（下限从未抬高）')
+  } finally {
+    resetVersionGateState()
+  }
+})
+
+test('非闸门失败（额度用尽）不抓版本页', async () => {
+  resetVersionGateState()
+  try {
+    let versionFetches = 0
+    const client = new ZcodePlanClient({
+      pool: fakePool(),
+      minter: fakeMinter(),
+      fetchImpl: async () => response(429, '{"code":1005,"msg":"exceed quota limit"}', 'application/json'),
+      versionFetchImpl: async () => {
+        versionFetches += 1
+        return versionPageResponse('9.9.9')
+      },
+    })
+
+    await assert.rejects(() => client.call({ options: baseOptions }), (error) => error.code === 'QUOTA')
+    assert.equal(versionFetches, 0, '额度问题与版本闸门无关，正常路径零版本页开销')
+  } finally {
+    resetVersionGateState()
+  }
 })

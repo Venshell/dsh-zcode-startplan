@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 
 import {
   ZCODE_SITE_ORIGIN,
+  createVersionGateRefresher,
   extractLatestVersion,
   fetchLatestClientVersion,
   resetVersionCache,
@@ -169,4 +170,31 @@ test('端到端：探测到的版本 → 抬高门控下限（失败则沿用内
   assert.equal(setGatedMinAppVersion(failed), base, '探测失败沿用内置下限')
   resetVersionCache()
   resetGatedMinAppVersion()
+})
+
+test('失败触发强刷：绕过 24h 缓存取此刻的官方版本并抬高下限', async () => {
+  resetVersionCache()
+  resetGatedMinAppVersion()
+  try {
+    const floor = currentGatedMinAppVersion()
+    let calls = 0
+    const fetchImpl = async () => {
+      calls += 1
+      /** 第一次（启动预热）只探到当前下限并写入 24h 缓存；强刷时官方已发新版。 */
+      return { ok: true, status: 200, text: async () => htmlWith(calls === 1 ? floor : '9.9.9') }
+    }
+    assert.equal(await fetchLatestClientVersion({ fetchImpl, now: () => 1_000 }), floor)
+    assert.equal(calls, 1)
+
+    const refresher = createVersionGateRefresher({ fetchImpl, now: () => 2_000 })
+    const refreshed = await refresher.refresh()
+    assert.equal(calls, 2, '强刷必须绕过缓存，否则拿到的还是启动时的旧版本')
+    assert.equal(refreshed.raised, true)
+    assert.equal(refreshed.before, floor)
+    assert.equal(refreshed.after, '9.9.9')
+    assert.equal(currentGatedMinAppVersion(), '9.9.9')
+  } finally {
+    resetVersionCache()
+    resetGatedMinAppVersion()
+  }
 })
