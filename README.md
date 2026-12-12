@@ -11,6 +11,9 @@
   就重试，模型不会从选择器里「掉」到要重启才回来。
   版本闸门同时是**分模型**的（新模型可以要求更高的客户端版本，不满足时上游是
   `200 + code:0` 静默丢弃，不报错）
+- **版本闸门自愈**（1.0.10）：内置版本下限抬到 `4.2.0`（全局与 GLM-5.4 分模型下限）；
+  推理被静默丢弃时，强刷官方版本页取最新版，下限真的抬高了就同账号自动重试一次。
+  正常调用不抓版本页、零额外开销；并发失败合并为一次抓取，强刷无果后冷却 60 秒
 - **思考档位真的生效**（1.0.8）：用户选的档位映射为 `output_config.effort` 发给上游
   （此前从不发送，UI 显示已切档、实际按上游默认出词，**完全静默**）
 - **双渠道登录**：`bigmodel`（智谱）/ `zai`（Z.AI），面板内直接发起设备授权
@@ -38,6 +41,27 @@
 `plugin_manager install_bundle`，target = `$(npm root -g)\dsh-zcode-startplan`。
 
 **源码**：clone 后把目录登记进 profile。`link:` 安装下**重启宿主**才加载新代码。
+
+## 从 1.0.9 升级到 1.0.10
+
+**装完必须重启 DSH**（运行中的宿主持有旧模块）。
+
+上游把版本闸门抬到了至少 `4.2.0`：旧下限（全局 `3.19.0`、GLM-5.4 分模型
+`4.0.0`）的推理请求会被上游以 `HTTP 200 + {"code":0}` 静默丢弃，界面表现为
+「权益明明有、对话没有任何回复」，且不报额度错误（#22，感谢 Luckyre 的报告与
+A/B 消融证据）。
+
+1.0.10 两层一起修，升级后不需要任何额外操作：
+
+1. **内置下限抬到 `4.2.0`**（全局与 GLM-5.4 分模型下限，吸收 #23）。官方首页
+   抓不到时也默认正确，marketing/claim 路径同样受保护。
+2. **失败时自愈**（#24）：推理被静默丢弃时，强刷官方版本页（绕过 24 小时缓存）
+   取最新版；下限真的抬高了，就同账号自动重试本次调用一次，不用重发消息。
+   抓不到版本或版本没抬高则不重试、维持原有报错；并发失败合并为一次抓取，
+   强刷无果后冷却 60 秒再试。正常调用不抓版本页。
+
+这样下次上游再抬闸门，长跑不重启的进程也能在第一次失败时自己跟上，
+不必等改常量发版。
 
 ## 从 1.0.8 升级到 1.0.9
 
@@ -101,7 +125,7 @@ CLI：`node bin/cli.mjs login | list | status | models | probe | claim | captcha
 
 会话里说「看一下 zcode start plan 的状态」触发 `zcode_start_plan_status` 工具。
 
-## 模型列表（1.0.9）
+## 模型列表（1.0.10）
 
 模型选择器里那份列表 = **目录 ∪ 权益 ∪ 迁移提示**：
 
@@ -136,7 +160,7 @@ z.ai 都有）虽然返回 `glm-5.4`，但只有 `id / display_name / created_at
 | 思考档位 | 七档（none…max） | 七档逐一出流；`none`/`minimal` 关思考，`high` 以上才有 thinking |
 | 最大输出 | 128000 | 服务端硬上限 131072（`max_tokens=200000` → `1210`） |
 | 上下文 | 1M | 破坏缓存后二分：966238 tokens 通过，再往上 `1261 prompt is too long` |
-| 版本下限 | `4.0.0` | 3.19.0 / 3.20.0 静默丢弃，4.0.0 出流 |
+| 版本下限 | `4.2.0` | ≤4.0.0 静默丢弃，4.2.0 出流（2026-12-12 重新消融，#22） |
 
 诊断「为什么选择器里没有某个模型」：
 
@@ -156,9 +180,10 @@ node bin/cli.mjs models      # 四段并排：目录 / 权益 / 迁移提示 / �
 
 > ⚠ **版本闸门是分模型的。** 客户端版本不足以让新模型出流时，上游返回
 > `HTTP 200 + {"code":0}` 空体（**静默丢弃**，不报错、不报额度），看起来就像
-> 「没有回复」。GLM-5.4 要求 ≥ `4.0.0`，3.19.0 / 3.20.0 下必被丢弃；插件内置了
-> 分模型下限表并在推理请求里按模型抬版本，老模型请求头不变。遇到「权益明明有、
-> 对话总是空」，先跑 `node bin/cli.mjs probe`。
+> 「没有回复」。GLM-5.4 要求 ≥ `4.2.0`，≤4.0.0 下必被丢弃；插件内置下限
+> （全局与分模型，均为 `4.2.0`）并在推理请求里按模型抬版本。1.0.10 起，
+> 静默丢弃还会触发一次官方版本页强刷：下限抬高就同账号自动重试一次。
+> 遇到「权益明明有、对话总是空」，先跑 `node bin/cli.mjs probe` 看当前下限。
 
 > ⚠ **思考档位真的会生效了（1.0.8）。** 此前插件从不把宿主透传的
 > `reasoningEffort` 写进请求体：UI 显示已切档、上游按默认档位出词，**完全静默**。
@@ -191,6 +216,7 @@ node bin/cli.mjs models      # 四段并排：目录 / 权益 / 迁移提示 / �
 | 文档 | 内容 |
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) | 每个版本修了什么、**每条约束「为什么不能改回去」** |
+| [CONTRIBUTORS.md](CONTRIBUTORS.md) | issue 与 PR 贡献者致谢 |
 | [docs/host-contract.md](docs/host-contract.md) | DSH 宿主契约：inject、适配器三处直接调用、`BlockAssembler` chunk 形状、schemastery、无损 JSON、`webServer` 可选注入——每条都会让插件「看起来加载了、其实不工作」 |
 | [docs/upstream-protocol.md](docs/upstream-protocol.md) | 上游协议硬约束：3012 准入（身份块须为当前官方原文）、错误码语义、200 包业务错误与静默确认、活动发现与推理版本门控、18 个转发头对齐、领取纪律 |
 | [docs/local-endpoints.md](docs/local-endpoints.md) | 本地 OpenAI / Anthropic 端点：配置、局域网监听开关、分发 key 鉴权（0.9.5 起唯一鉴权路径，`sk-` 格式）、OpenAI 协议陷阱（null 分片、孤儿 tool 配对、流式 finish 门禁、模型列表字段兼容） |
@@ -203,6 +229,10 @@ node bin/cli.mjs models      # 四段并排：目录 / 权益 / 迁移提示 / �
 | [bonus-plan-4-open-zcode](https://gitee.com/iJetLi/bonus-plan-4-open-zcode) | 协议事实的原始出处：端点、错误码语义、captcha 时序、身份块是 3012 判据 |
 | [zai-org/ZCode](https://github.com/zai-org/ZCode) | 身份块的 Apache-2.0 出处（`identity.ts`）。现行准入原文以 `lib/anthropic-body.js` 为准，见协议文档 |
 | [deepseek-harness-codearts](https://gitee.com/iJetLi/deepseek-harness-codearts) | **官方端点与风控对策**：版本门控、双来源活动发现、coding-plan 通道（biz API 换 key）、18 个转发头对齐官方抓包、OpenAI 网关的协议陷阱清单 |
+
+## 贡献者
+
+感谢所有报告问题、提供证据和提交改进的人，名单见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
 
 ## 许可
 
