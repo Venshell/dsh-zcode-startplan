@@ -154,7 +154,7 @@ test('resolveModelCatalog: 权益接口挂掉时，迁移提示仍让 GLM-5.4 �
   /** 兜底表补上的元数据必须能让宿主正常建模型（视觉 + 七档 + 分模型版本下限）。 */
   const glm54 = catalog.effective.find((model) => model.id === 'GLM-5.4')
   assert.equal(glm54.supportsImage, true)
-  assert.equal(glm54.minAppVersion, '4.0.0')
+  assert.equal(glm54.minAppVersion, '4.2.0')
   assert.equal(glm54.contextWindow, 1_000_000)
   assert.equal(glm54.maxTokens, 128_000)
 })
