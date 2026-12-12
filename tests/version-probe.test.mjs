@@ -123,23 +123,23 @@ test('setGatedMinAppVersion: 只**抬高**不降低', () => {
   assert.equal(currentGatedMinAppVersion(), base, '初值 = 编译期常量')
 
   /** 抬高：生效。 */
-  assert.equal(setGatedMinAppVersion('3.20.0'), '3.20.0')
-  assert.equal(currentGatedMinAppVersion(), '3.20.0')
+  assert.equal(setGatedMinAppVersion('4.3.0'), '4.3.0')
+  assert.equal(currentGatedMinAppVersion(), '4.3.0')
 
   /** 更低的版本：忽略（降低会让服务端门控重新失效，等于退化）。 */
-  assert.equal(setGatedMinAppVersion('3.18.0'), '3.20.0', '探到更旧的版本绝不能把下限拉低')
-  assert.equal(currentGatedMinAppVersion(), '3.20.0')
+  assert.equal(setGatedMinAppVersion('4.1.0'), '4.3.0', '探到更旧的版本绝不能把下限拉低')
+  assert.equal(currentGatedMinAppVersion(), '4.3.0')
 
   /** 相等：保持。 */
-  assert.equal(setGatedMinAppVersion('3.20.0'), '3.20.0')
+  assert.equal(setGatedMinAppVersion('4.3.0'), '4.3.0')
 
   /** undefined / 空串 / 脏值：忽略（脏值会原样进 User-Agent，`Headers()` 对脏值抛 TypeError）。 */
   for (const dirty of [undefined, null, '', '   ', 'latest', '3.20', '3.20.0-beta.1', '3.20.0\r\nX-Injected: 1', '03.20.0', 3.18]) {
-    assert.equal(setGatedMinAppVersion(dirty), '3.20.0', `脏值 ${JSON.stringify(dirty)} 必须被忽略`)
+    assert.equal(setGatedMinAppVersion(dirty), '4.3.0', `脏值 ${JSON.stringify(dirty)} 必须被忽略`)
   }
 
   /** 再抬一档：继续生效（单调递增是唯一允许的移动方向）。 */
-  assert.equal(setGatedMinAppVersion('4.0.0'), '4.0.0')
+  assert.equal(setGatedMinAppVersion('4.4.0'), '4.4.0')
 
   /** 复位回常量（供测试与运行期重置用）。 */
   resetGatedMinAppVersion()

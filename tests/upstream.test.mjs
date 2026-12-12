@@ -312,9 +312,9 @@ test('版本门控: marketing/claim 的 app_version 与下限取较大者', () =
    * 前提下取的，那时 3012 掩盖了版本闸门。
    */
   assert.equal(zcodeVersionGatedAppVersion({ app_version: '3.16.3' }), ZCODE_VERSION_GATED_MIN_APP_VERSION)
-  assert.equal(ZCODE_VERSION_GATED_MIN_APP_VERSION, '3.19.0')
+  assert.equal(ZCODE_VERSION_GATED_MIN_APP_VERSION, '4.2.0')
   /** 凭据更新 → 用它自己的版本（向前兼容，不降级）。 */
-  assert.equal(zcodeVersionGatedAppVersion({ app_version: '3.20.0' }), '3.20.0')
+  assert.equal(zcodeVersionGatedAppVersion({ app_version: '4.3.0' }), '4.3.0')
   /** 缺失/脏值 → 门控下限（脏值还会让 Headers() 抛 TypeError，必须挡住）。 */
   assert.equal(zcodeVersionGatedAppVersion({}), ZCODE_VERSION_GATED_MIN_APP_VERSION)
   assert.equal(zcodeVersionGatedAppVersion({ app_version: '3.16.3-beta.1' }), ZCODE_VERSION_GATED_MIN_APP_VERSION)
@@ -341,24 +341,25 @@ test('版本门控: 点分版本比较（缺失段按 0）', () => {
   assert.equal(compareZcodeAppVersion('3.16', '3.16.3'), -1)
 })
 
-test('分模型版本下限：GLM-5.4 要求 ≥ 4.0.0（3.19.0 被静默丢弃）', () => {
+test('分模型版本下限：GLM-5.4 要求 ≥ 4.2.0（≤4.0.0 被静默丢弃，2026-12-12 重新消融）', () => {
   resetGatedMinAppVersion()
   /**
-   * 2026-12-05 消融：GLM-5.4 有 1 亿权益余额，但推理请求 app_version=3.19.0
-   * 时返回 200 + code:0 静默空体；4.0.0 出 SSE（pong）。版本闸门**分模型**。
+   * 版本闸门**分模型**：GLM-5.4 在更低版本下有权益仍被 200 + code:0 静默丢弃。
+   * 2026-12-05 消融测得边界 4.0.0；2026-12-12 服务端再次抬高，4.0.0 也开始
+   * 静默丢弃（GLM-5.3-Flash 同样受影响），需 ≥ 4.2.0 才出流。
    */
-  assert.equal(modelMinAppVersion('GLM-5.4'), '4.0.0')
+  assert.equal(modelMinAppVersion('GLM-5.4'), '4.2.0')
   assert.equal(modelMinAppVersion('GLM-5.3-Flash'), '3.19.0')
   assert.equal(modelMinAppVersion('GLM-5.3'), '3.19.0')
   /** 钉定后缀剥离 + 大小写不敏感。 */
-  assert.equal(modelMinAppVersion('glm-5.4@acct:e0a5a1f6'), '4.0.0')
+  assert.equal(modelMinAppVersion('glm-5.4@acct:e0a5a1f6'), '4.2.0')
   /** 未知模型 → undefined（退回全局下限）。 */
   assert.equal(modelMinAppVersion('不存在的模型'), undefined)
   assert.equal(modelMinAppVersion(undefined), undefined)
 
-  /** 全局下限 3.19.0 + 模型下限 4.0.0 → 推理请求用 4.0.0。 */
+  /** 全局下限 4.2.0 + 模型下限 4.2.0 → 推理请求用 4.2.0。 */
   const cred = { app_version: '3.14.3' }
-  assert.equal(zcodeVersionGatedAppVersion(cred, modelMinAppVersion('GLM-5.4')), '4.0.0')
+  assert.equal(zcodeVersionGatedAppVersion(cred, modelMinAppVersion('GLM-5.4')), '4.2.0')
   /** 老模型不受影响：仍用全局下限。 */
   assert.equal(zcodeVersionGatedAppVersion(cred, modelMinAppVersion('GLM-5.3-Flash')), ZCODE_VERSION_GATED_MIN_APP_VERSION)
   /** 模型下限低于全局下限时取较大者（不降级）。 */
@@ -380,7 +381,7 @@ test('模型合并：目录 ∪ 权益（GLM-5.4 只在权益里出现）', () =
   const auto = mergeModelSources({ remote, entitled, whitelist: 'auto', fallback: ZCODE_FALLBACK_MODELS })
   assert.deepEqual(auto.map((model) => model.id), ['GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4'])
   const glm54 = auto.find((model) => model.id === 'GLM-5.4')
-  assert.equal(glm54.minAppVersion, '4.0.0', '权益-only 模型从兜底表拿到分模型版本下限')
+  assert.equal(glm54.minAppVersion, '4.2.0', '权益-only 模型从兜底表拿到分模型版本下限')
   assert.equal(glm54.entitledUnits, 100_000_000)
   assert.equal(glm54.reasoningLevels !== undefined, true, '元数据完整，宿主选档不炸')
 
@@ -438,8 +439,8 @@ test('兜底表 GLM-5.4：实测元数据（视觉 / 七档 / 131072 上限）�
   /** 上下文：破坏前缀缓存后二分，966238 tokens 通过、再往上 1261。取整到 1M。 */
   assert.equal(glm54.contextWindow, 1_000_000)
 
-  /** 版本闸门：3.19.0/3.20.0 静默丢弃，4.0.0 出流（边界就是 4.0.0）。 */
-  assert.equal(glm54.minAppVersion, '4.0.0')
+  /** 版本闸门：3.19.0/3.20.0/4.0.0 静默丢弃，4.2.0 出流（2026-12-12 重新消融）。 */
+  assert.equal(glm54.minAppVersion, '4.2.0')
 })
 
 /**
@@ -456,7 +457,7 @@ test('模型合并：迁移提示补上目录/权益都缺的 id（权益挂掉�
   assert.deepEqual(hintOnly.map((model) => model.id), ['GLM-5.3', 'GLM-5.4'])
   const fromHint = hintOnly.find((model) => model.id === 'GLM-5.4')
   assert.equal(fromHint.supportsImage, true, '迁移提示只有 id，元数据必须从兜底表补')
-  assert.equal(fromHint.minAppVersion, '4.0.0')
+  assert.equal(fromHint.minAppVersion, '4.2.0')
 
   /** 权益已有同 id 时：不产生重复行，且**保留权益余量**（权威序：目录 > 权益 > 提示）。 */
   const both = mergeModelSources({
