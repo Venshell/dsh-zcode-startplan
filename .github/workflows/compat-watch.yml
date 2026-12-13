@@ -1,0 +1,81 @@
+name: DSH compat watch
+
+# 每天查一次 @deepseek-ai/dsh-llm 是否出了超出 peer 上界的新版本。
+# 超出时：放宽上界一个 minor、装新版跑全套测试、核对 client inject 的
+# 宿主包在该版本下仍存在；全过则开 PR（不自动合并/发版），
+# 任一步失败则开 issue 报警。保守模式，验证一段时间后再考虑自动发版。
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # 每天 10:17 北京时间
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - id: check
+        run: node scripts/compat-watch.mjs
+
+      - name: 跨 major / 异常时开 issue 报警
+        if: steps.check.outputs.needs_bump == 'manual'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="[compat] dsh-llm ${{ steps.check.outputs.latest }} 需人工处理"
+          if [ -z "$(gh issue list --search "$TITLE in:title" --state open --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body "compat-watch 检测到 @deepseek-ai/dsh-llm 新版本 ${{ steps.check.outputs.latest }} 超出 peer 范围且无法自动放宽（跨 major 或上界格式异常），请人工评估兼容性。"
+          fi
+
+      - name: 放宽 peer 上界并验证
+        if: steps.check.outputs.needs_bump == 'true'
+        id: verify
+        run: |
+          node scripts/compat-watch.mjs --apply
+          npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps
+          npm install --no-save --ignore-scripts --no-audit --no-fund --legacy-peer-deps "@deepseek-ai/dsh-llm@${{ steps.check.outputs.latest }}"
+          # client inject 的宿主包在新版本下必须仍存在（组件消失 = 报警）
+          for p in $(node -p "require('./package.json').dsh.client.inject.join(' ')"); do
+            echo "check $p@${{ steps.check.outputs.latest }}"
+            npm view "$p@${{ steps.check.outputs.latest }}" version >/dev/null
+          done
+          npm run check
+          npm test
+
+      - name: 验证通过则开 PR
+        if: steps.check.outputs.needs_bump == 'true' && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="ci/compat-dsh-${{ steps.check.outputs.latest }}"
+          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            echo "已有开放 PR，跳过"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add package.json
+          git commit -m "fix: 放宽 dsh-llm peer 上界，兼容 ${{ steps.check.outputs.latest }}（compat-watch 自动）"
+          git push -u origin "$BRANCH"
+          gh pr create --title "fix: 兼容 dsh-llm ${{ steps.check.outputs.latest }}" \
+            --body "compat-watch 自动检测：@deepseek-ai/dsh-llm 已发布 ${{ steps.check.outputs.latest }}，超出当前 peer 上界。本 PR 放宽上界至 \`${{ steps.check.outputs.new_range }}\`，已装新版跑全套测试并核对 client inject 宿主包均存在。合并后请 bump patch 版本并打 tag 发版。"
+
+      - name: 验证失败则开 issue 报警
+        if: steps.check.outputs.needs_bump == 'true' && steps.verify.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="[compat] dsh-llm ${{ steps.check.outputs.latest }} 兼容验证失败"
+          if [ -z "$(gh issue list --search "$TITLE in:title" --state open --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body "compat-watch 检测到 @deepseek-ai/dsh-llm ${{ steps.check.outputs.latest }} 超出 peer 上界，但自动验证失败（测试未过或 client inject 的宿主包在该版本下不存在）。日志见本次 workflow run：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} 。未做任何自动修改，请人工处理。"
+          fi
