@@ -10,6 +10,7 @@
 
 - [lehuaner](https://github.com/lehuaner) — 修复推理端点版本闸门导致的零内容误报（#10）、补齐 1.0.6 CHANGELOG 与版本同步（#12）、模型目录合并权益来源与分模型版本闸门（#16），并报告 npm 发布版本滞后问题（#11）、提出 billing 抖动挤出权益模型目录的修复（#20）。
 - [Luckyre](https://github.com/Luckyre) — 报告上游版本闸门抬高导致 GLM-5.4 等模型静默无输出（#22），提供脱敏 A/B 消融证据，并提出将内置版本下限抬到 4.2.0（#23）；该下限已吸收进 #24 合并。
+- [mojuan661](https://github.com/mojuan661) — 新增左侧栏入口「ZCode 账号池」全局面板（#28）。
 - [stitanap](https://github.com/stitanap) — 提出领取 1004、balance 隐藏 plan、429 误报与 1004 冷却的修复（#15）。
 
 ## Issue 报告与建议
