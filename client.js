@@ -2457,6 +2457,168 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* zcode-startplan-sidebar:begin —— 左侧栏入口（本地补丁，非上游代码） */
+    /**
+     * 左侧栏入口：把「账号池管理」面板同时挂成一个**全局面板**，写法照
+     * agent-teams / StudyHub / archive-manager，占两个宿主**已声明**的座位：
+     *
+     *   · `main`（keyed）—— 左侧栏入口 id 选中的中央面板；
+     *   · `sidebar.panellist`（list，由 sidebar.panel.icon 工厂声明）—— 左侧栏的全局面板图标。
+     *
+     * 两处的 key / id 必须一致：点图标时宿主执行 layout.selectPanel(id)，`main` 再按
+     * 同一个 key 派发本页。先注册 main 再注册入口，入口永远不会指向一个没注册的 key。
+     *
+     * 防护：硬 inject 里不多加服务（locale 走可选作用域）。`slots.inject(owner, setup)`
+     * 的 setup 由宿主的 slot 运行时调用，可能是延后的 —— 那时已经不在 apply 的调用栈上，
+     * 外面再包 try 也接不住，所以每一步注册都在 setup 里面自己包 guardContribution。
+     * 补丁脚本与测试：D:\\DSH\\ws\\zcode-startplan-sidebar\\。
+     */
+    const PAGE_ID = 'zcode-start-plan'
+    /** locale 服务缺席或缺词时显示的品牌名。 */
+    const PAGE_BRAND = 'ZCode Start Plan'
+    /** 图标在左侧栏面板列表里的位置（升序）：排在 agent-teams 控制台（20）之后。 */
+    const PAGE_ORDER = 25
+    /**
+     * 入口文案的 locale 命名空间。带 -sidebar 后缀是为了不撞宿主给本插件自己登记的命名空间
+     * （包名 / 行 id）；键名不含点号，避开 locale 服务对带点键的查找歧义。
+     * 宿主那一列是 nowrap + ellipsis，邻座是「团队 / Teams」这种短词：品牌让位给功能。
+     */
+    const PAGE_LOCALE = 'zcode-start-plan-sidebar'
+    /** 词条键：宿主缺词时原样回这个 key（dsh-client-locale 的 translate 兜底 `?? key`），据此识别缺词。 */
+    const PAGE_LABEL_KEY = 'sidebarLabel'
+    const PAGE_LABELS = {
+      zh: { [PAGE_LABEL_KEY]: 'ZCode 账号池' },
+      en: { [PAGE_LABEL_KEY]: 'ZCode accounts' },
+    }
+
+    /**
+     * 页面外壳：自己滚动（宿主把中央面板的整块高度交给 `main` 的 occupant），
+     * 内容居中限宽，里面是原样的账号池管理面板。不引入任何新颜色。
+     *
+     * 面板的错误 / 成功提示渲染在页顶：页面一滚动，在靠下的账号卡上操作时它们会落在
+     * 视口外 —— 只让**页级**的两条（section.zsp-panel 的直接子节点）吸顶，卡片内部的
+     * .zsp-error 留在卡片里。底色取页面自己的底色；下方 6px 的间隙用同色实心阴影盖住，
+     * 不改 margin / padding，不吸顶时版面不变。
+     */
+    const PAGE_CSS = `
+      .zsp-page{box-sizing:border-box;height:100%;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;padding:28px clamp(24px,4vw,48px) 48px}
+      .zsp-page-inner{width:100%;max-width:960px;min-width:0}
+      .zsp-page .zsp-title{font-size:16px;line-height:24px}
+      .zsp-page .zsp-panel>.zsp-error,.zsp-page .zsp-panel>[data-notice]{position:sticky;top:0;z-index:1;background:var(--dsw-alias-bg-base);box-shadow:0 6px 0 var(--dsw-alias-bg-base)}
+    `
+
+    /** 左侧栏图标：宿主传 size（展开 16 / 折叠 18）；描边用 currentColor，配色跟随邻座图标。 */
+    function SidebarEntryIcon(props) {
+      const { size = 16, active = false } = props || {}
+      return h(
+        'svg',
+        {
+          className: 'zsp-page-icon',
+          width: size,
+          height: size,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.5,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+          'data-active': active || undefined,
+        },
+        h('path', { d: 'M3 3h10l-10 10h10' }),
+      )
+    }
+
+    /** 左侧栏入口打开的页面。不传 view ⇒ 面板走完整视图（view 为 summary 时只回一句话）。 */
+    function SidebarPage() {
+      return h(
+        'div',
+        { className: 'zsp-page' },
+        h('style', null, PAGE_CSS),
+        h('div', { className: 'zsp-page-inner' }, h(Panel, null)),
+      )
+    }
+
+    /** 逆序、逐个、吞异常地清理（slot 运行时给的 disposer 形状不一：函数或带 dispose 的对象）。 */
+    function disposeQuietly(dispose) {
+      try {
+        if (typeof dispose === 'function') dispose()
+        else if (dispose && typeof dispose.dispose === 'function') dispose.dispose()
+      } catch (error) {
+        console.error('[dsh-zcode-startplan] sidebar entry dispose failed:', error)
+      }
+    }
+
+    function mountSidebarEntry(ctx) {
+      /**
+       * 入口文案走宿主的 locale 服务。locale **不进硬 inject**，而是开一个可选作用域：
+       * 服务缺席时只是文案退回品牌名，不至于让整个 bundle 挂起。
+       * 作用域回调可能延后执行，所以注册时交出去的是 `() => label()` 而不是 label 本身。
+       */
+      let label = () => PAGE_BRAND
+      guardContribution('sidebar entry locale', () =>
+        ctx.inject(['locale'], (scope) => {
+          scope.effect(
+            () => scope.locale.register(PAGE_LOCALE, PAGE_LABELS),
+            'zcode-start-plan: sidebar entry copy',
+          )
+          const t = scope.locale.bind(PAGE_LOCALE)
+          /** 缺词时宿主可能原样回 key（例如既非 zh 也非 en 的界面语言）—— 那就别把 key 当文案显示。 */
+          label = () => {
+            const text = t('sidebarLabel')
+            /** 宿主缺词时原样回整个 key（dsh-client-locale：`lookup(ns,key,chain) ?? … ?? key`）。 */
+            return typeof text === 'string' && text.trim().length > 0 && text !== 'sidebarLabel'
+              ? text
+              : PAGE_BRAND
+          }
+          return () => {
+            label = () => PAGE_BRAND
+          }
+        }),
+      )
+
+      guardContribution('sidebar entry', () =>
+        ctx.slots.inject('main', () => {
+          let disposePage
+          let pageRegistered = false
+          guardContribution('sidebar page', () => {
+            disposePage = ctx.slots.register({ name: 'main', key: PAGE_ID }, SidebarPage)
+            pageRegistered = true
+          })
+          /** 页面没注册上：交回空的 disposer，也不放入口（入口不能指向一个没注册的 key）。 */
+          if (!pageRegistered) return NOOP_DISPOSER
+
+          let pageDisposed = false
+          const disposeEntry = guardContribution('sidebar nav', () =>
+            ctx.slots.inject('sidebar.panellist', () => {
+              /** 回调被宿主拖到页面拆掉之后才执行：什么都不放。 */
+              if (pageDisposed) return NOOP_DISPOSER
+              return (
+                guardContribution('sidebar entry icon', () =>
+                  ctx.slots.register(
+                    {
+                      name: 'sidebar.panellist',
+                      id: PAGE_ID,
+                      order: PAGE_ORDER,
+                      label: () => label(),
+                    },
+                    SidebarEntryIcon,
+                  ),
+                ) ?? NOOP_DISPOSER
+              )
+            }),
+          )
+
+          return () => {
+            pageDisposed = true
+            disposeQuietly(disposeEntry)
+            disposeQuietly(disposePage)
+          }
+        }),
+      )
+    }
+    /* zcode-startplan-sidebar:end */
+
     return {
       /**
        * ⚠ 只有**必须**的服务才进硬 inject：硬 inject 里缺一个，整个 fiber 挂起、
@@ -2469,6 +2631,9 @@ window.__ModuleLoader__.load({
           /** key = 包名：宿主只在 dsh-zcode-startplan 的详情页派发本条目。 */
           ctx.slots.register({ name: SLOT, key: BUNDLE_KEY }, Panel),
         )
+        /* zcode-startplan-sidebar:begin —— 左侧栏入口：全局面板 + 左侧栏图标，见 mountSidebarEntry。 */
+        guardContribution('sidebar entry', () => mountSidebarEntry(ctx))
+        /* zcode-startplan-sidebar:end */
         /**
          * 模型栏旁的「当前使用账号」（1.0.0）。
          *

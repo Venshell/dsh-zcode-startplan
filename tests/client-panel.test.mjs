@@ -947,6 +947,15 @@ test('DistributionKeysSection: 现代 API key 管理形态（卡片 + 用量条 
  * **从未被任何包声明**），向未声明的槽注册会让整个 client bundle 的 apply 抛错，
  * 面板一起白掉。
  */
+/* zcode-startplan-sidebar:begin */
+/**
+ * 左侧栏入口（本地补丁）占的两个**外壳**座位：不在 composer 注册表里，但同样是宿主
+ * 已声明的（0.2.2 实测：`main` 是 keyed 中央面板；`sidebar.panellist` 是
+ * sidebar.panel.icon 工厂声明的 list）。
+ */
+const DECLARED_SHELL_SLOTS = new Set(['main', 'sidebar.panellist'])
+/* zcode-startplan-sidebar:end */
+
 const DECLARED_COMPOSER_SLOTS = new Set([
   'conversation.input.attachments',
   'conversation.input.overlay',
@@ -976,7 +985,9 @@ test('RouteBadge 插槽：只能注册到 composer 里**已声明**的槽', () =
   for (const token of injected) {
     const name = literal(token)
     assert.ok(
-      DECLARED_COMPOSER_SLOTS.has(name) || name === 'plugins.bundle.config',
+      DECLARED_COMPOSER_SLOTS.has(name) ||
+        name === 'plugins.bundle.config' ||
+        DECLARED_SHELL_SLOTS.has(name), // zcode-startplan-sidebar：外壳座位
       `插槽 ${name} 未在宿主 composer 注册表里声明 —— 向它注册会让整个 bundle 的 apply 抛错`,
     )
     assert.notEqual(name, 'conversation.input.model.label', '0.9.9 事故座位：只被 renderSlot 调用，从未声明')
