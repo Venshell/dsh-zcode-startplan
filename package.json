@@ -59,7 +59,7 @@
     "probe": "node bin/cli.mjs probe"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.2.1-alpha.1 <0.2.2 || >=0.2.2-0 <0.4.0-0"
+    "@deepseek-ai/dsh-llm": ">=0.2.1-alpha.1 <0.2.2 || >=0.2.2-0 <0.5.0-0"
   },
   "engines": {
     "node": "^22.19 || >=24"
