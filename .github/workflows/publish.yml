@@ -15,7 +15,7 @@ on:
 
 permissions:
   id-token: write # required for npm trusted publishing OIDC exchange
-  contents: read
+  contents: write # 建 GitHub Release 需要
 
 jobs:
   publish:
@@ -40,3 +40,23 @@ jobs:
 
       - name: Publish
         run: npm publish --access public
+
+      # npm 发完顺手建 GitHub Release，标题与 notes 取 CHANGELOG 对应小节。
+      # 此前只推 tag 发 npm，Releases 页停在旧版（1.0.12/1.0.13 均手补）。
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME 已存在，跳过"; exit 0
+          fi
+          TITLE="$(awk -v v="$VERSION" '$0 ~ "^## " v " " {sub(/^## /, "v"); print; exit}' CHANGELOG.md)"
+          awk -v v="$VERSION" '
+            $0 ~ "^## " v " " {found=1; next}
+            found && /^## / {exit}
+            found {print}
+          ' CHANGELOG.md > /tmp/release-notes.md
+          if [ -z "$TITLE" ]; then TITLE="$GITHUB_REF_NAME"; fi
+          if [ ! -s /tmp/release-notes.md ]; then echo "npm: dsh-zcode-startplan@$VERSION" > /tmp/release-notes.md; fi
+          gh release create "$GITHUB_REF_NAME" --title "$TITLE" --notes-file /tmp/release-notes.md --latest
