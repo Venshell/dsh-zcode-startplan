@@ -13,7 +13,40 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { toGenerateOptions } from '../lib/local-endpoint.js'
+import { toGenerateOptions, resolveEndpointToken } from '../lib/local-endpoint.js'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+test('端点令牌持久化、重启复用与环境变量覆盖', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'zcode-token-'))
+  try {
+    const token = resolveEndpointToken(dir, {})
+    assert.ok(token.length >= 16)
+    assert.equal(readFileSync(join(dir, 'endpoint-token.txt'), 'utf8'), token)
+    assert.equal(resolveEndpointToken(dir, {}), token)
+    assert.equal(resolveEndpointToken(dir, { ZCODE_START_PLAN_TOKEN: '  external-token  ' }), 'external-token')
+    assert.equal(resolveEndpointToken(dir, {}), token)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('不可写目录与无效令牌文件显式报错且不泄露令牌', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'zcode-token-'))
+  try {
+    const file = join(dir, 'file')
+    writeFileSync(file, 'content')
+    assert.throws(() => resolveEndpointToken(file, {}), /令牌持久化失败/)
+    const tokenFile = join(dir, 'endpoint-token.txt')
+    writeFileSync(tokenFile, 'secret')
+    assert.throws(() => resolveEndpointToken(dir, {}), (error) =>
+      /令牌持久化失败/.test(error.message) && !error.message.includes('secret'))
+    assert.equal(readFileSync(tokenFile, 'utf8'), 'secret')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 const user = (text) => [{ role: 'user', content: text }]
 
