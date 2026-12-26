@@ -54,8 +54,17 @@ jobs:
       - run: npm run check
       - run: npm test
 
+      - name: Pack and verify release archive
+        id: pack
+        run: |
+          PACK_JSON="$(npm pack --json --pack-destination "$RUNNER_TEMP")"
+          ARCHIVE="$(node -e 'process.stdout.write(JSON.parse(process.argv[1])[0].filename)' "$PACK_JSON")"
+          PACKAGE_PATH="$RUNNER_TEMP/$ARCHIVE"
+          node scripts/verify-release-package.mjs "$PACKAGE_PATH" "$GITHUB_REF_NAME"
+          echo "path=$PACKAGE_PATH" >> "$GITHUB_OUTPUT"
+
       - name: Publish
-        run: npm publish --access public
+        run: npm publish "${{ steps.pack.outputs.path }}" --access public
 
       # npm 发完顺手建 GitHub Release，标题与 notes 取 CHANGELOG 对应小节。
       # 此前只推 tag 发 npm，Releases 页停在旧版（1.0.12/1.0.13 均手补）。

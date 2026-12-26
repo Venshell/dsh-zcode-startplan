@@ -17,6 +17,10 @@
 
 采用 Node 测试运行器汇总统计通过、跳过、待办、取消和失败，跳过不计为通过。
 
+### 发布包校验
+
+发布前保留版本同步，检查实际 npm 压缩包内顶层版本与插件版本均匹配标签，发布同一压缩包。
+
 ## 1.0.14 — 修复 API 路径图片输入被静默降级为占位文本
 
 `lib/anthropic-body.js` 的 `resolveImages()` 传给宿主 `attachments.readImageRequest(ref, target)` 的 target 用了错误字段名 `maxBytes`，而宿主 `ImageRequestTarget` 契约要求 `maxImageBytes` + `imageTargetBytes`；宿主抛 `INVALID_ATTACHMENT_REF` 被空 catch 吞掉，API 路径下每张图片都静默降级为占位文本。同一错误还有第二处：`lib/adapter.js` 的 `imageRequestTarget` 默认实现（CUA 截图链路直调）。两处均已修正（#30，感谢 346865538 的报告与修复 PR #31）。契约测试此前手写的宿主基类副本同样写错字段名，测试恒绿守不住线上契约，现已修正副本并补严格校验与真实宿主 `validateTarget` 回归用例；守卫只在未装宿主时 skip，宿主形状变更会响亮失败。测试 348/348 通过。
