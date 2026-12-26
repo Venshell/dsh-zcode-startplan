@@ -121,6 +121,7 @@ const thinkingModelStream = () => [
   { data: { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '"ls"}' } } },
   { data: { type: 'content_block_stop', index: 2 } },
   { data: { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 5 } } },
+  { data: { type: 'message_stop' } },
 ]
 
 /** 把一条流跑过 translator + 宿主 assembler，返回两边的产物。 */
@@ -233,6 +234,20 @@ test('流未正常结束时，finish() 也补齐 block-end + block', () => {
   const end = chunks.find((c) => c.type === 'block-end')
   assert.notEqual(end, undefined)
   assert.deepEqual(end.block, { type: 'reasoning', text: '半截思考' })
+  assert.equal(chunks.at(-1).reason.kind, 'error')
+  assert.equal(chunks.some((chunk) => chunk.type === 'usage'), false)
+})
+
+test('截断工具调用关闭块后以 error 结束，不能交给工具执行', () => {
+  const { chunks, blocks } = runThrough([
+    { data: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't', name: 'run', input: {} } } },
+    { data: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"cmd":' } } },
+  ])
+  assert.equal(chunks.at(-2).type, 'block-end')
+  const reason = chunks.at(-1).reason
+  assert.equal(reason.kind, 'error')
+  const executable = reason.kind === 'tool-calls' ? blocks.filter((block) => block.type === 'tool-call') : []
+  assert.deepEqual(executable, [])
 })
 
 test('工具参数是原始 JSON 字符串（宿主不做解析）', () => {

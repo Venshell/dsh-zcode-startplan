@@ -125,3 +125,10 @@ ctx.inject(['webServer'], (webCtx) => assembled.registerManageRoutes(webCtx))
 React hooks 有顺序约束：**所有 hooks 必须在任何早退之前调用** ——
 0.5.0 曾把 `useCallback` 放在 `return null` 之后，两次渲染 hook 数不一致 →
 React 抛 `Rendered fewer hooks than expected` → 整个面板白屏。
+
+## 流截断与宿主块合同
+
+翻译器在 EOF 时先关闭仍打开的块，再发出 `finish.reason.kind = error`。
+宿主可以组装已收到的内容，工具执行必须以成功的 `tool-calls` 终态为前提。
+缺少 `message_stop` 的流不会发送成功 usage 或 stop。完整 message 可以正常结束。
+块关闭只满足 assembler 的形状要求，不能作为执行工具的授权。
