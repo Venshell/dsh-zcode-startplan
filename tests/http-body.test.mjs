@@ -60,3 +60,19 @@ test('三个入口超限均返回协议内 413，不能进入业务调用', asyn
   }
   assert.equal(calls, 0)
 })
+
+test('分块请求增量预占，容量不足或断开均归还本请求占用', async () => {
+  const budget = new RequestBodyBudget(6)
+  assert.equal(budget.reserve(2), true)
+  const stream = Readable.from([Buffer.alloc(3), Buffer.alloc(2)])
+  await assert.rejects(readBody(stream, 9, budget), { code: 'BODY_BUDGET_FULL' })
+  assert.equal(budget.used, 2)
+  const pending = new Readable({ read() {} })
+  pending.headers = { 'content-length': '4' }
+  const lease = readBody(pending, 9, budget)
+  assert.equal(budget.used, 6)
+  pending.emit('aborted')
+  pending.destroy()
+  await assert.rejects(lease, { code: 'REQUEST_ABORTED' })
+  assert.equal(budget.used, 2)
+})
