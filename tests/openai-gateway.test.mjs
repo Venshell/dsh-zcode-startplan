@@ -230,6 +230,23 @@ test('toGenerateOptions: 同 id 存在可用调用时，该 id 的工具结果�
   )
 })
 
+test('历史中没有调用的工具结果剔除，保留有效配对', async () => {
+  const { buildUpstreamBody } = await import('../lib/anthropic-body.js')
+  const options = toGenerateOptions({ messages: [
+    { role: 'user', content: '开始' },
+    { role: 'tool', tool_call_id: 'missing', content: '孤儿' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'dup', function: { name: '', arguments: '{}' } },
+      { id: 'dup', function: { name: 'read', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'dup', content: '有效结果' },
+  ] })
+  const body = buildUpstreamBody({ options: { ...options, model: 'test' } })
+  const blocks = body.messages.flatMap((message) => message.content)
+  assert.deepEqual(blocks.filter((block) => block.type === 'tool_result').map((block) => block.tool_use_id), ['dup'])
+  assert.ok(blocks.some((block) => block.type === 'tool_use' && block.id === 'dup'))
+})
+
 test('toGenerateOptions: 正文为空的 assistant 且调用被剔光 ⇒ 整条剔除', () => {
   const options = toGenerateOptions({
     messages: [

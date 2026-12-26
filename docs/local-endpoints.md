@@ -92,3 +92,9 @@ openaiGateway: { enabled: true, port: 17900 }
 
 用户消息的 `image_url` 转为 Anthropic 图片 source。base64 data URL 使用
 `base64` source，其余地址使用 `url` source，随后由共享请求体转换器输出。
+
+## OpenAI 工具历史配对
+
+转换前扫描历史中的可用工具调用。缺少对应调用的工具结果会被剔除。
+同一 id 同时出现有效和无效调用时，保留有效调用及其结果。缺失结果 id
+仍按请求格式错误处理。
