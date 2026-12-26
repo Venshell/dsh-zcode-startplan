@@ -1,0 +1,47 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { readBody, INFERENCE_BODY_BYTES, MANAGEMENT_BODY_BYTES } from '../lib/http-body.js'
+import { startOpenAiGateway } from '../lib/openai-gateway.js'
+import { startLocalEndpoint } from '../lib/local-endpoint.js'
+import { makeManageRoutes } from '../lib/manage-routes.js'
+
+test('请求体按实际字节计数，跨分片等于上限时保留完整 UTF-8', async () => {
+  const bytes = Buffer.from('中')
+  const split = () => Readable.from([bytes.subarray(0, 1), bytes.subarray(1)])
+  assert.equal(await readBody(split(), 3), '中')
+  await assert.rejects(readBody(split(), 2), { code: 'BODY_TOO_LARGE' })
+})
+
+test('三个入口超限均返回协议内 413，不能进入业务调用', async (t) => {
+  let calls = 0
+  const token = 'sk-' + 'ab'.repeat(24)
+  const opts = {
+    port: 0, token, models: async () => [],
+    findDistributionKey: () => ({ token, enabled: true, usage: {} }),
+    planClient: { call: async () => { calls++ } },
+  }
+  const gateway = await startOpenAiGateway(opts)
+  t.after(() => gateway.close())
+  const endpoint = await startLocalEndpoint(opts)
+  t.after(() => endpoint.close())
+  const route = makeManageRoutes({ pool: {} }).find(r => r.path.endsWith('/unified-list'))
+  const server = createServer(route.handler)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const large = Buffer.alloc(INFERENCE_BODY_BYTES + 1, 32)
+  for (const [url, body] of [
+    [gateway.baseUrl + '/chat/completions', large],
+    [endpoint.baseUrl + '/v1/messages', large],
+    [`http://127.0.0.1:${server.address().port}${route.path}`, large.subarray(0, MANAGEMENT_BODY_BYTES + 1)],
+  ]) {
+    const res = await fetch(url, { method: 'POST', headers: { authorization: 'Bearer ' + token }, body })
+    assert.equal(res.status, 413, url)
+    const { error } = await res.json()
+    assert.match(error.message ?? error, /字节上限/)
+  }
+  assert.equal(calls, 0)
+})

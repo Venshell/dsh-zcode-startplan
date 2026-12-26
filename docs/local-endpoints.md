@@ -40,6 +40,10 @@ openaiGateway: { enabled: true, port: 17900 }
 ⚠ token 持久化在 `<dataDir>\endpoint-token.txt`：**端口与 token 都不能每次变**
 （profile 里配好的 `baseURL`/`apiKeyEnv` 会随重启失效）。
 
+## 请求体预算
+
+两个推理入口按实际请求体限制为 32 MiB，管理入口为 64 KiB。超限时停止缓存、丢弃余量并响应 HTTP 413，业务处理不会执行。
+
 ## OpenAI 协议陷阱（全部来自参考实现 `deepseek-harness-codearts` 的真机流量）
 
 | 坑 | 症状 | 对策 |
