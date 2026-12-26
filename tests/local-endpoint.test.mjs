@@ -155,3 +155,34 @@ test('本地端点混合图片经最终请求体转换保留顺序和 source', (
   const body = buildUpstreamBody({ options, supportsImages: true })
   assert.deepEqual(body.messages.at(-1).content.slice(-3), content)
 })
+
+test('非流式工具调用保留分片参数和内联参数，拒绝损坏的 JSON', async (t) => {
+  let fragments
+  const endpoint = await startLocalEndpoint({
+    port: 0, token: 'local-test',
+    planClient: { call: async () => ({
+      head: [
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'a', name: 'read', input: {} } },
+        ...fragments.map(partial_json => ({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } })),
+        { type: 'content_block_stop', index: 0 },
+        { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'b', name: 'read', input: { path: 'b' } } },
+        { type: 'content_block_stop', index: 1 },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+        { type: 'message_stop' },
+      ].map(data => ({ data })),
+    }) },
+  })
+  t.after(() => endpoint.close())
+  const request = () => fetch(endpoint.baseUrl + '/v1/messages', {
+    method: 'POST', headers: { 'x-api-key': 'local-test' },
+    body: JSON.stringify({ model: 'GLM-5.4', messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  fragments = ['{"path":', '"a"}']
+  const res = await request()
+  assert.equal(res.status, 200)
+  assert.deepEqual((await res.json()).content.map(block => block.input), [{ path: 'a' }, { path: 'b' }])
+  fragments = ['{"path":']
+  const invalid = await request()
+  assert.equal(invalid.status, 502)
+  assert.equal((await invalid.json()).type, 'error')
+})
