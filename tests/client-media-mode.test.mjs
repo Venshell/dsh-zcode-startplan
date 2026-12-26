@@ -18,7 +18,8 @@ test('聊天 composer 全局待询问可四选一或取消，带请求 id 且轮
   assert.match(client, /MEDIA_MODES\.filter\(\(mode\) => mode !== 'ask'\)/)
   assert.match(client, /choose\('cancel'\)/)
   assert.match(client, /clearTimeout\(timer\)/)
-  assert.match(client, /ctx\.slots\.register\(\{ name: ROUTE_SLOT, id: 'zcode-start-plan-media-pending'/)
+  assert.ok(client.includes("const MEDIA_SLOT = 'conversation.composer.dock'"))
+  assert.match(client, /ctx\.slots\.register\(\{ name: MEDIA_SLOT, id: 'zcode-start-plan-media-pending'/)
 })
 
 test('中英文 locale 都包含处理方式选项', () => {

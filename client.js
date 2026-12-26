@@ -53,6 +53,8 @@ window.__ModuleLoader__.load({
      * model-selection 包 `renderSlot()` 调用，**没有任何包声明它** ——
      * 向未声明的槽注册会让整个 client bundle 的 `apply` 抛错，连带把配置页带走。
      */
+    // 请求进行时宿主可能隐藏 input.right，询问必须留在输入卡片下方。
+    const MEDIA_SLOT = 'conversation.composer.dock'
     const ROUTE_SLOT = 'conversation.input.right'
     /**
      * 本插件拥有的 provider id 前缀。账号栏位是 `<provider>-acct-<账号id>`，
@@ -96,15 +98,18 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const MEDIA_CSS = `
+      .zsp-btn{font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);background:transparent;padding:3px 10px;font-size:12px;line-height:18px;flex:none}
+      .zsp-media-prompt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);font-size:12px}
+    `
     const CSS = `
+      ${MEDIA_CSS}
       .zsp-panel{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0;color:var(--dsw-alias-label-primary);font-size:12.5px;line-height:18px}
       .zsp-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
       .zsp-title{margin:0;font-size:13px;font-weight:600;line-height:20px}
       .zsp-muted{color:var(--dsw-alias-label-tertiary);font-size:12px;word-break:break-word;min-width:0}
       .zsp-spacer{flex:1}
-      .zsp-btn{font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);background:transparent;padding:3px 10px;font-size:12px;line-height:18px;flex:none}
       .zsp-media-mode{justify-content:space-between;flex-wrap:wrap}.zsp-media-mode select{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);padding:4px 8px}
-      .zsp-media-prompt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);font-size:12px}
       .zsp-btn:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}
       .zsp-btn:disabled{cursor:default;opacity:.55}
       .zsp-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
@@ -2531,6 +2536,7 @@ window.__ModuleLoader__.load({
       }, [pending, busy])
       if (!pending && !error) return null
       return h('div', { className: 'zsp-media-prompt', role: 'status' },
+        h('style', null, MEDIA_CSS),
         pending ? h('span', null, mediaLabel('mediaPendingSummary').replace('{count}', String(pending.count ?? 0)).replace('{bytes}', String(pending.bytes ?? 0))) : null,
         pending ? MEDIA_MODES.filter((mode) => mode !== 'ask').map((mode) => h('button', {
           key: mode, className: 'zsp-btn', disabled: busy, onClick: () => void choose(mode),
@@ -2785,9 +2791,9 @@ window.__ModuleLoader__.load({
           )
         })
         guardContribution('media pending prompt', () =>
-          ctx.slots.inject(ROUTE_SLOT, () =>
+          ctx.slots.inject(MEDIA_SLOT, () =>
             guardContribution('media pending prompt', () =>
-              ctx.slots.register({ name: ROUTE_SLOT, id: 'zcode-start-plan-media-pending', order: 30 }, MediaPendingPrompt) ?? NOOP_DISPOSER,
+              ctx.slots.register({ name: MEDIA_SLOT, id: 'zcode-start-plan-media-pending', order: 30 }, MediaPendingPrompt) ?? NOOP_DISPOSER,
             ),
           ),
         )
