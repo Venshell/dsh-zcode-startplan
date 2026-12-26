@@ -24,8 +24,9 @@ test('聊天 composer 全局待询问可四选一或取消，带请求 id 且轮
 test('中英文 locale 都包含处理方式选项', () => {
   for (const lang of ['zh', 'en']) {
     const locale = readLocale(lang)
-    for (const key of ['mediaMode', 'mediaOriginal', 'mediaOfficial', 'mediaLossless', 'mediaLossy', 'mediaAsk', 'mediaCancel']) {
+    for (const key of ['mediaMode', 'mediaOriginal', 'mediaOfficial', 'mediaLossless', 'mediaLossy', 'mediaAsk', 'mediaCancel', 'mediaPendingSummary']) {
       assert.equal(typeof locale[key], 'string', `${lang}.${key}`)
     }
   }
 })
+

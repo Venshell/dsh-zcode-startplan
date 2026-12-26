@@ -9,5 +9,6 @@
   "mediaLossless": "无损压缩",
   "mediaLossy": "有损压缩",
   "mediaAsk": "每次询问",
-  "mediaCancel": "取消本次"
+  "mediaCancel": "取消本次",
+  "mediaPendingSummary": "本次多媒体处理：{count} 项 · {bytes} 字节"
 }

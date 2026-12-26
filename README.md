@@ -108,7 +108,7 @@ A/B 消融证据）。
 
 本地管理 API 由宿主挂载在 `/api/zcode-start-plan` 下：`POST /media-mode` 的 JSON 请求体为 `{ "mode": "original|official|lossless|lossy|ask" }`。`GET /media-pending` 返回当前待询问项，存在时形如 `{ "pending": { "id": "…", "count": 1, "bytes": 1234 } }`。提交本次选择用 `POST /media-choice`，请求体为 `{ "id": "…", "mode": "original|official|lossless|lossy|cancel" }`；`cancel` 只取消本次选择，不改变全局模式。
 
-第三方客户端调用本地 `/v1/messages` 或 `/v1/chat/completions` 时，每个请求体都必须包含 `media_mode`，值为 `original`、`official`、`lossless` 或 `lossy` 之一。此字段指定本次请求处理方式；`ask` 仅用于全局设置，不能作为请求体的 `media_mode` 值。
+第三方客户端调用本地 `/v1/messages` 或 `/v1/chat/completions` 时，只有全局设置为「每次询问」且本次请求包含图片，才必须在请求体提供 `media_mode`，值为 `original`、`official`、`lossless` 或 `lossy` 之一。原样与压缩模式都不会下载外链。官方模式仅处理支持的图片，使用 2000px、3.75MiB、40MiB 的历史投影限制；原附件保持不变。`ask` 仅用于全局设置，不能作为请求体的 `media_mode` 值。
 
 1. 面板「添加账号」→ 渠道 `bigmodel` / `zai` → 浏览器授权 → 自动入池
 2. 模型选择器选 **「ZCode Start Plan」**（统一选号，快过期先用）或

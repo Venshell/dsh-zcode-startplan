@@ -62,9 +62,15 @@ window.__ModuleLoader__.load({
     /** 轮询间隔：路由是进程内状态，没有推送通道（对齐 workbuddy 的 60s 节奏，路由变化快所以更密）。 */
     const ROUTING_POLL_MS = 2000
     const MEDIA_MODES = ['original', 'official', 'lossless', 'lossy', 'ask']
-    const MEDIA_MODE_LABELS = {
-      original: '原样', official: '官方策略', lossless: '无损压缩', lossy: '有损压缩', ask: '每次询问',
+    const MEDIA_MODE_KEYS = {
+      original: 'mediaOriginal', official: 'mediaOfficial', lossless: 'mediaLossless', lossy: 'mediaLossy', ask: 'mediaAsk',
     }
+    let mediaTranslate = () => undefined
+    const mediaLabel = (key) => mediaTranslate(key) || ({
+      mediaMode: '多媒体处理方式', mediaOriginal: '原样', mediaOfficial: '官方策略',
+      mediaLossless: '无损压缩', mediaLossy: '有损压缩', mediaAsk: '每次询问', mediaCancel: '取消本次',
+      mediaPendingSummary: '本次多媒体处理：{count} 项 · {bytes} 字节',
+    })[key] || key
     const API = '/api/zcode-start-plan'
     const CONFIRM_RESET_MS = 3000
 
@@ -2381,13 +2387,13 @@ window.__ModuleLoader__.load({
          */
         h(TotalQuota, { accounts, balances }),
         h('div', { className: 'zsp-row zsp-media-mode' },
-          h('span', { className: 'zsp-name' }, '多媒体处理方式'),
+          h('span', { className: 'zsp-name' }, mediaLabel('mediaMode')),
           h('select', {
             value: mediaMode,
             disabled: busy,
-            'aria-label': '多媒体处理方式',
+            'aria-label': mediaLabel('mediaMode'),
             onChange: (event) => void act('/media-mode', { mode: event?.target?.value }),
-          }, MEDIA_MODES.map((mode) => h('option', { key: mode, value: mode }, MEDIA_MODE_LABELS[mode]))),
+          }, MEDIA_MODES.map((mode) => h('option', { key: mode, value: mode }, mediaLabel(MEDIA_MODE_KEYS[mode])))),
         ),
         error !== undefined ? h('p', { className: 'zsp-error' }, error) : null,
         /** 成功提示（清除限流）：与红色错误分开配色，几秒后自动消失。 */
@@ -2485,8 +2491,10 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}`)
           setPending(result?.pending ?? null)
           setError(undefined)
+          return { ok: true, mode: result?.mode, pending: result?.pending ?? null }
         } catch (caught) {
           setError(caught instanceof Error ? caught.message : String(caught))
+          return { ok: false }
         }
       }, [])
       useEffect(() => {
@@ -2495,10 +2503,12 @@ window.__ModuleLoader__.load({
         let delay = 2000
         const poll = async () => {
           if (!active) return
-          await request()
+          const result = await request()
           if (!active) return
+          delay = result.ok
+            ? (result.mode === 'ask' ? 2000 : 15000)
+            : Math.min(15000, delay * 2)
           timer = setTimeout(poll, delay)
-          delay = Math.min(15000, delay * 2)
         }
         void poll()
         return () => { active = false; clearTimeout(timer) }
@@ -2521,11 +2531,11 @@ window.__ModuleLoader__.load({
       }, [pending, busy])
       if (!pending && !error) return null
       return h('div', { className: 'zsp-media-prompt', role: 'status' },
-        pending ? h('span', null, `本次多媒体处理：${pending.count ?? 0} 项 · ${pending.bytes ?? 0} 字节`) : null,
+        pending ? h('span', null, mediaLabel('mediaPendingSummary').replace('{count}', String(pending.count ?? 0)).replace('{bytes}', String(pending.bytes ?? 0))) : null,
         pending ? MEDIA_MODES.filter((mode) => mode !== 'ask').map((mode) => h('button', {
           key: mode, className: 'zsp-btn', disabled: busy, onClick: () => void choose(mode),
-        }, MEDIA_MODE_LABELS[mode])) : null,
-        pending ? h('button', { className: 'zsp-btn', disabled: busy, onClick: () => void choose('cancel') }, '取消本次') : null,
+        }, mediaLabel(MEDIA_MODE_KEYS[mode]))) : null,
+        pending ? h('button', { className: 'zsp-btn', disabled: busy, onClick: () => void choose('cancel') }, mediaLabel('mediaCancel')) : null,
         error ? h('span', { className: 'zsp-error' }, `多媒体询问状态暂不可用：${error}`) : null,
         error ? h('button', { className: 'zsp-btn', onClick: () => void request() }, '重试') : null,
       )
@@ -2561,8 +2571,8 @@ window.__ModuleLoader__.load({
     /** 词条键：宿主缺词时原样回这个 key（dsh-client-locale 的 translate 兜底 `?? key`），据此识别缺词。 */
     const PAGE_LABEL_KEY = 'sidebarLabel'
     const PAGE_LABELS = {
-      zh: { [PAGE_LABEL_KEY]: 'ZCode 账号池' },
-      en: { [PAGE_LABEL_KEY]: 'ZCode accounts' },
+      zh: { [PAGE_LABEL_KEY]: 'ZCode 账号池', mediaMode: '多媒体处理方式', mediaOriginal: '原样', mediaOfficial: '官方策略', mediaLossless: '无损压缩', mediaLossy: '有损压缩', mediaAsk: '每次询问', mediaCancel: '取消本次', mediaPendingSummary: '本次多媒体处理：{count} 项 · {bytes} 字节' },
+      en: { [PAGE_LABEL_KEY]: 'ZCode accounts', mediaMode: 'Multimedia handling', mediaOriginal: 'Original', mediaOfficial: 'Official policy', mediaLossless: 'Lossless compression', mediaLossy: 'Lossy compression', mediaAsk: 'Ask every time', mediaCancel: 'Cancel this request', mediaPendingSummary: 'Multimedia request: {count} items · {bytes} bytes' },
     }
 
     /**
@@ -2637,6 +2647,10 @@ window.__ModuleLoader__.load({
             'zcode-start-plan: sidebar entry copy',
           )
           const t = scope.locale.bind(PAGE_LOCALE)
+          mediaTranslate = (key) => {
+            const text = t(key)
+            return typeof text === 'string' && text.trim() && text !== key ? text : undefined
+          }
           /** 缺词时宿主可能原样回 key（例如既非 zh 也非 en 的界面语言）—— 那就别把 key 当文案显示。 */
           label = () => {
             const text = t('sidebarLabel')
@@ -2647,6 +2661,7 @@ window.__ModuleLoader__.load({
           }
           return () => {
             label = () => PAGE_BRAND
+            mediaTranslate = () => undefined
           }
         }),
       )
