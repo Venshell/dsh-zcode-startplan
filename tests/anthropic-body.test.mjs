@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import {
   OFFICIAL_CLI_PREFIX,
@@ -320,6 +323,119 @@ test('resolveImages: 单张解析失败不影响其余图片', async () => {
   assert.ok(resolved.has(PNG_REF.attachmentId))
   assert.ok(!resolved.has(badRef.attachmentId))
 })
+
+/**
+ * 按 `dsh-attachment` 的 `ImageRequestTarget` 契约**严格校验** target 的假附件服务。
+ *
+ * 上面的用例用的假服务来者不拒，所以 1.0.13 的字段名错误（`maxBytes` 代替
+ * `maxImageBytes` / `imageTargetBytes`）在测试里完全测不出来，线上则**所有图片**
+ * 都被 `INVALID_ATTACHMENT_REF` 拒绝后静默降级成占位文本。
+ */
+function strictAttachments() {
+  return {
+    async readImageRequest(ref, target) {
+      for (const key of ['width', 'height', 'maxImageBytes', 'imageTargetBytes']) {
+        assert.ok(
+          Number.isInteger(target[key]) && target[key] > 0,
+          `target.${key} 必须是正整数（ImageRequestTarget 契约），实际为 ${JSON.stringify(target[key])}`,
+        )
+      }
+      return { attachment: ref, data: FAKE_BYTES, mediaType: 'image/png', width: 64, height: 32, bytes: 8 }
+    },
+  }
+}
+
+test('resolveImages: target 满足宿主 ImageRequestTarget 契约（严格校验）', async () => {
+  const resolved = await resolveImages([{ role: 'user', content: [{ type: 'image', attachment: PNG_REF }] }], {
+    resolveAttachments: () => strictAttachments(),
+  })
+  assert.ok(resolved.has(PNG_REF.attachmentId), '字段名合规时图片必须被成功解析')
+})
+
+test('resolveImages: target 逐字段对照宿主真实的 validateTarget', async (t) => {
+  /**
+   * 直接拿已安装宿主里**真实**的校验逻辑来验，而不是再手写一份副本
+   * （手写副本正是这个缺陷漏网的原因）。
+   *
+   * `validateTarget` 是宿主的模块私有函数，只能走公开的 `readRequestImageFile`
+   * 间接验：它**第一步**就是 `validateTarget`，之后才解码图片。所以传一个形状合法、
+   * 但字节不是真 PNG 的假附件 ——
+   *   · target 合法 ⇒ 越过校验，死在解码：`INVALID_IMAGE`
+   *   · target 非法 ⇒ 当场被拒：`INVALID_ATTACHMENT_REF: Image request …`
+   * 两种失败码不同，据此判断 target 是否被真实校验接受。
+   * 找不到已安装的宿主时跳过（如 CI），不算失败。
+   */
+  const hostRead = await importHostReadRequestImageFile()
+  if (hostRead === undefined) return t.skip('未找到已安装的 DSH 宿主，跳过')
+  const seen = []
+  const attachments = {
+    async readImageRequest(ref, target) {
+      seen.push(target)
+      return { attachment: ref, data: FAKE_BYTES, mediaType: 'image/png', width: 64, height: 32, bytes: 8 }
+    },
+  }
+  await resolveImages([{ role: 'user', content: [{ type: 'image', attachment: PNG_REF }] }], {
+    resolveAttachments: () => attachments,
+  })
+  assert.equal(seen.length, 1)
+  const target = seen[0]
+
+  /** 形状合法但字节不是真 PNG 的假附件：越过 target 校验后必然死在图片解码。 */
+  const ghost = {
+    ref: { attachmentId: `sha256:${'0'.repeat(64)}`, mediaType: 'image/png', width: 8, height: 8, bytes: FAKE_BYTES.byteLength },
+    data: FAKE_BYTES,
+    mediaType: 'image/png',
+    width: 8,
+    height: 8,
+    hasAlpha: false,
+  }
+  /** 把 target 交给真实宿主，返回它最终失败在哪个错误码上。 */
+  const failCode = async (probe) => {
+    try {
+      await hostRead('/nonexistent-dir-for-validation', ghost, probe, {})
+      return 'RESOLVED'
+    } catch (e) {
+      return e.code ?? '(no code)'
+    }
+  }
+
+  /** ① 判据自证：合法形状越过校验（死在解码），1.0.13 的 bug 形状当场被拒。 */
+  assert.equal(
+    await failCode({ width: 8, height: 8, maxImageBytes: 8, imageTargetBytes: 8 }),
+    'INVALID_IMAGE',
+    '判据失效：合法 target 本应越过校验并死在图片解码',
+  )
+  assert.equal(
+    await failCode({ width: 8, height: 8, maxBytes: 8 }),
+    'INVALID_ATTACHMENT_REF',
+    '判据失效：旧的 maxBytes 形状本应被宿主校验拒绝',
+  )
+
+  /** ② 本插件传出的 target 必须被真实校验接受，且保留归一化字节数（不缩放语义）。 */
+  assert.equal(await failCode(target), 'INVALID_IMAGE', `宿主 validateTarget 拒绝了本插件的 target：${JSON.stringify(target)}`)
+  assert.equal(target.maxImageBytes, PNG_REF.bytes, '字节上限保留归一化后的字节数（不缩放语义）')
+  assert.equal(target.imageTargetBytes, PNG_REF.bytes, '目标字节数与上限相同（不强制压缩）')
+})
+
+/**
+ * 从已安装的 DSH 里取公开导出的 `readRequestImageFile`。
+ *
+ * 不依赖环境变量：从本文件的位置逐级向上找 `@deepseek-ai/dsh-attachment-local`
+ * （插件装在 `<DSH 安装目录>/node_modules/` 或 `<DSH_HOME>/profiles/<profile>/node_modules/` 下，
+ * 后者的祖先链上就是宿主的 `node_modules`）。
+ */
+async function importHostReadRequestImageFile() {
+  try {
+    const require = createRequire(import.meta.url)
+    const localDir = dirname(require.resolve('@deepseek-ai/dsh-attachment-local/package.json'))
+    const mod = await import(pathToFileURL(join(localDir, 'lib/index.js')).href)
+    const read = mod.readRequestImageFile
+    if (typeof read !== 'function') return undefined
+    return read
+  } catch {
+    return undefined
+  }
+}
 
 test('buildUpstreamBody: 宿主引用图片端到端进入上游请求体', () => {
   const body = buildUpstreamBody({
