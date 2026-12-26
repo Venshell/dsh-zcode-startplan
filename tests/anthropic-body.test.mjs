@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -425,16 +424,23 @@ test('resolveImages: target 逐字段对照宿主真实的 validateTarget', asyn
  * 后者的祖先链上就是宿主的 `node_modules`）。
  */
 async function importHostReadRequestImageFile() {
+  const require = createRequire(import.meta.url)
+  let entry
   try {
-    const require = createRequire(import.meta.url)
-    const localDir = dirname(require.resolve('@deepseek-ai/dsh-attachment-local/package.json'))
-    const mod = await import(pathToFileURL(join(localDir, 'lib/index.js')).href)
-    const read = mod.readRequestImageFile
-    if (typeof read !== 'function') return undefined
-    return read
-  } catch {
-    return undefined
+    // 直接解析包入口（走宿主自己的 exports/main），不猜 lib/index.js 的内部布局。
+    entry = require.resolve('@deepseek-ai/dsh-attachment-local')
+  } catch (e) {
+    // 只有「没装宿主」才允许 skip（如 CI）；其余解析错误说明宿主在但形状变了，
+    // 必须让测试响亮失败，不能静默 skip 把守卫关掉还无人察觉。
+    if (e?.code === 'MODULE_NOT_FOUND' || e?.code === 'ERR_MODULE_NOT_FOUND') return undefined
+    throw e
   }
+  const mod = await import(pathToFileURL(entry).href)
+  const read = mod.readRequestImageFile
+  if (typeof read !== 'function') {
+    throw new Error('已安装的 @deepseek-ai/dsh-attachment-local 未导出 readRequestImageFile，宿主契约可能已变更')
+  }
+  return read
 }
 
 test('buildUpstreamBody: 宿主引用图片端到端进入上游请求体', () => {
