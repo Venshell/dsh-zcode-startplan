@@ -259,7 +259,20 @@ test('toGenerateOptions: user 多模态图片转 image 块', () => {
   })
   assert.deepEqual(options.messages[0].content, [
     { type: 'text', text: '看图' },
-    { type: 'image', url: 'data:image/png;base64,AAA' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA' } },
+  ])
+})
+
+test('图片经过上游请求体转换后保留 source', async () => {
+  const { buildUpstreamBody } = await import('../lib/anthropic-body.js')
+  const options = toGenerateOptions({ messages: [{ role: 'user', content: [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+    { type: 'image_url', image_url: 'https://example.org/image.png' },
+  ] }] })
+  const body = buildUpstreamBody({ options: { ...options, model: 'test' }, supportsImages: true })
+  assert.deepEqual(body.messages.flatMap((message) => message.content).filter((block) => block.type === 'image'), [
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    { type: 'image', source: { type: 'url', url: 'https://example.org/image.png' } },
   ])
 })
 

@@ -87,3 +87,8 @@ openaiGateway: { enabled: true, port: 17900 }
 网关要求 Anthropic SSE 收到 `message_stop` 才能成功收尾。提前 EOF 即使已有
 `message_delta` 也按上游错误处理，非流式返回 502，流式发送错误帧且不发送成功用量或
 `[DONE]`。完整的非流式 message 对象仍可直接翻译。
+
+## OpenAI 图片输入
+
+用户消息的 `image_url` 转为 Anthropic 图片 source。base64 data URL 使用
+`base64` source，其余地址使用 `url` source，随后由共享请求体转换器输出。
