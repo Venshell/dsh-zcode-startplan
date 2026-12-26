@@ -63,6 +63,24 @@ test('HTTP 端点校验 head 与 decoder 的终止状态', async () => {
   }
 })
 
+test('HTTP 调用传媒体覆盖标记；仅 expose 错误保真返回', async () => {
+  let received
+  const endpoint = await startLocalEndpoint({
+    port: 0, token: 'test-token', models: async () => [],
+    planClient: { call: async (args) => { received = args; throw Object.assign(new Error('明确失败'), { status: 422, code: 'MEDIA_NEEDS_CHOICE', expose: true }) } },
+  })
+  try {
+    const response = await fetch(`${endpoint.baseUrl}/v1/messages`, {
+      method: 'POST', headers: { 'x-api-key': 'test-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'test', media_mode: 'ask', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    assert.equal(received.mediaModeOverride, 'ask')
+    assert.equal(received.mediaHttp, true)
+    assert.equal(response.status, 422)
+    assert.deepEqual((await response.json()).error, { type: 'MEDIA_NEEDS_CHOICE', message: '明确失败' })
+  } finally { await endpoint.close() }
+})
+
 test('端点令牌持久化、重启复用与环境变量覆盖', () => {
   const dir = mkdtempSync(join(tmpdir(), 'zcode-token-'))
   try {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { readBody, INFERENCE_BODY_BYTES, MANAGEMENT_BODY_BYTES } from '../lib/http-body.js'
+import { readBody, INFERENCE_BODY_BYTES, MANAGEMENT_BODY_BYTES, RequestBodyBudget } from '../lib/http-body.js'
 import { startOpenAiGateway } from '../lib/openai-gateway.js'
 import { startLocalEndpoint } from '../lib/local-endpoint.js'
 import { makeManageRoutes } from '../lib/manage-routes.js'
@@ -13,6 +13,21 @@ test('请求体按实际字节计数，跨分片等于上限时保留完整 UTF-
   const split = () => Readable.from([bytes.subarray(0, 1), bytes.subarray(1)])
   assert.equal(await readBody(split(), 3), '中')
   await assert.rejects(readBody(split(), 2), { code: 'BODY_TOO_LARGE' })
+})
+
+test('共享预算先预占声明长度并保持至 lease 释放；预算满返回 503 标记', async () => {
+  const budget = new RequestBodyBudget(4)
+  const req = () => {
+    const stream = Readable.from([Buffer.from('abc')])
+    stream.headers = { 'content-length': '3' }
+    return stream
+  }
+  const lease = await readBody(req(), 8, budget)
+  assert.equal(lease.body, 'abc')
+  assert.equal(budget.used, 3)
+  await assert.rejects(readBody(Object.assign(Readable.from([]), { headers: { 'content-length': '2' } }), 8, budget), { code: 'BODY_BUDGET_FULL' })
+  lease.release()
+  assert.equal(budget.used, 0)
 })
 
 test('三个入口超限均返回协议内 413，不能进入业务调用', async (t) => {
