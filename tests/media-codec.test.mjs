@@ -47,3 +47,12 @@ test('动画明确拒绝，非法模式和超像素输入返回分类错误', as
   await assert.rejects(animatedCodec(source(Buffer.from('GIF89a'), 'image/gif'), 'lossy'), { code: 'MEDIA_ANIMATION_UNSUPPORTED' })
   await assert.rejects(createMediaCodec({ sharp })(source(Buffer.from('bad')), 'what'), { code: 'MEDIA_MODE_INVALID' })
 })
+
+test('历史图片按内容复用编码，命中前仍拒绝错误 MIME 和异常 padding', async () => {
+  const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: '#343635' } }).png().toBuffer()
+  const codec = createMediaCodec()
+  const first = await codec(source(png), 'lossy')
+  assert.equal(await codec(source(png), 'lossy'), first)
+  await assert.rejects(codec(source(png, 'image/jpeg'), 'lossy'), { code: 'MEDIA_MIME_MISMATCH' })
+  await assert.rejects(codec({ ...source(png), data: source(png).data + '====' }, 'lossy'), { code: 'MEDIA_INPUT_INVALID' })
+})

@@ -190,7 +190,7 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 
 `lib/media-codec.js` 导出 `createMediaCodec()`，接收 Anthropic `{type:'base64', media_type, data}`，并以 `lossless`、`lossy` 或 `official` 编码。无损只重编码无 EXIF/ICC 的 8 位 PNG，保持像素尺寸与透明度；其它格式、带元数据、非 8 位或动画均原样保留。有损模式做适度缩放并编码 WebP。官方模式限制最长边 2000 像素、输出不超过 3.75 MiB；原图已在预算内则原样保留，无法满足时抛 `MEDIA_OFFICIAL_LIMIT`，不会假报成功。输入 MIME 会与文件签名校验。
 
-输入上限为 48 MiB、解码上限为 4000 万像素；超大像素无损模式原样返回，其它模式拒绝。动画（多帧）在有损/官方模式明确拒绝，避免静默丢帧。成功结果使用最多 32 条且总计 16 MiB 的 LRU 缓存，队列最多等待 32 项，并对相同内容和模式的并发请求去重；编码并发默认 2。Sharp 通过 `createRequire(import.meta.url)` 加载，可使用 Node 的 `NODE_PATH`。无损模式在 Sharp 缺失时原样回退并发出 `MEDIA_CODEC_FALLBACK` warning；有损和官方模式报 `MEDIA_CODEC_UNAVAILABLE`。当前转换不保留 EXIF、ICC 等元数据；有损 WebP 不保证无损透明边缘，调用方需按模式选择。取消信号在排队前和编码开始前检查，Sharp 正在执行时不能中断其原生操作。
+按规范 base64 摘要查缓存，未命中时仅在获得编码槽后分配完整解码缓冲。编码输入上限为 48 MiB、解码上限为 4000 万像素；超大像素无损模式原样返回，其它模式拒绝。动画（多帧）在有损/官方模式明确拒绝，避免静默丢帧。成功结果使用最多 32 条且总计 16 MiB 的 LRU 缓存，队列最多等待 32 项，并对相同内容和模式的并发请求去重；编码并发默认 2。Sharp 通过 `createRequire(import.meta.url)` 加载，可使用 Node 的 `NODE_PATH`。无损模式在 Sharp 缺失时原样回退并发出 `MEDIA_CODEC_FALLBACK` warning；有损和官方模式报 `MEDIA_CODEC_UNAVAILABLE`。当前转换不保留 EXIF、ICC 等元数据；有损 WebP 不保证无损透明边缘，调用方需按模式选择。取消信号在排队前和编码开始前检查，Sharp 正在执行时不能中断其原生操作。
 
 | 现象 | 后果 | 处理 |
 |---|---|---|
