@@ -62,7 +62,8 @@ for await (const event of stream) {
 if (!summary) throw new Error('测试运行器未提供汇总')
 const { passed, tests, skipped, todo, cancelled, failed } = summary.counts
 process.stdout.write(`\n${passed}/${tests} 通过（跳过 ${skipped}，待办 ${todo}，取消 ${cancelled}，失败 ${failed}）\n`)
-if (!summary.success || failures > 0) process.exitCode = 1
+const incomplete = process.argv.includes('--require-all') && (skipped + todo + cancelled > 0)
+if (!summary.success || failures > 0 || incomplete) process.exitCode = 1
 
 function indent(text) {
   return String(text)
