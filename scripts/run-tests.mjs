@@ -36,7 +36,7 @@ if (files.length === 0) {
 }
 
 let failures = 0
-let total = 0
+let summary
 
 const stream = run({
   files,
@@ -46,19 +46,23 @@ const stream = run({
 
 for await (const event of stream) {
   if (event.type === 'test:fail') {
+    if (event.data.todo !== undefined || event.data.skip !== undefined) continue
     failures += 1
-    total += 1
     process.stderr.write(`✗ ${event.data.name}\n`)
     const error = event.data.details?.error
     if (error !== undefined) process.stderr.write(`${indent(error.stack ?? String(error))}\n`)
   } else if (event.type === 'test:pass') {
-    total += 1
+    if (event.data.skip !== undefined || event.data.todo !== undefined) continue
     if (event.data.nesting === 0) process.stdout.write(`· ${event.data.name}\n`)
+  } else if (event.type === 'test:summary') {
+    summary = event.data
   }
 }
 
-process.stdout.write(`\n${total - failures}/${total} 通过${failures === 0 ? '' : `（${failures} 失败）`}\n`)
-if (failures > 0) process.exitCode = 1
+if (!summary) throw new Error('测试运行器未提供汇总')
+const { passed, tests, skipped, todo, cancelled, failed } = summary.counts
+process.stdout.write(`\n${passed}/${tests} 通过（跳过 ${skipped}，待办 ${todo}，取消 ${cancelled}，失败 ${failed}）\n`)
+if (!summary.success || failures > 0) process.exitCode = 1
 
 function indent(text) {
   return String(text)
