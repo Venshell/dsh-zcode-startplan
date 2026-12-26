@@ -35,6 +35,22 @@ jobs:
           echo "tag=$TAG_VERSION package.json=$PKG_VERSION"
           test "$TAG_VERSION" = "$PKG_VERSION"
 
+      # dsh.version 是给插件管理器看的展示字段，发版时容易漏同步；
+      # 不相等就直接改成顶层 version 再发，不让它带着旧版本号进 tarball。
+      - name: Sync dsh.version to package version
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            if (pkg.dsh && pkg.dsh.version !== pkg.version) {
+              console.log('dsh.version ' + pkg.dsh.version + ' -> ' + pkg.version);
+              pkg.dsh.version = pkg.version;
+              fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+            } else {
+              console.log('dsh.version 已与 version 一致: ' + pkg.version);
+            }
+          "
+
       - run: npm run check
       - run: npm test
 

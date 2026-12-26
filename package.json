@@ -67,7 +67,7 @@
   "dsh": {
     "id": "dsh-zcode-startplan",
     "name": "ZCode Start Plan",
-    "version": "1.0.13",
+    "version": "1.0.14",
     "permissions": "模型供应商接入, 账号池管理",
     "bundle": {
       "patch": "./cordis.patch.yml"
