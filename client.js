@@ -62,16 +62,13 @@ window.__ModuleLoader__.load({
     /** 轮询间隔：路由是进程内状态，没有推送通道（对齐 workbuddy 的 60s 节奏，路由变化快所以更密）。 */
     const ROUTING_POLL_MS = 2000
     const MEDIA_MODES = ['original', 'official', 'lossless', 'lossy', 'ask']
-    // 首条消息、活动状态和会话切换都会影响输入栏挂载。由桌面外壳独立承载待选请求。
-    const MEDIA_SLOT = 'shell.overlay'
     const MEDIA_MODE_KEYS = {
       original: 'mediaOriginal', official: 'mediaOfficial', lossless: 'mediaLossless', lossy: 'mediaLossy', ask: 'mediaAsk',
     }
     let mediaTranslate = () => undefined
     const mediaLabel = (key) => mediaTranslate(key) || ({
       mediaMode: '多媒体处理方式', mediaOriginal: '原样', mediaOfficial: '官方策略',
-      mediaLossless: '无损压缩', mediaLossy: '有损压缩', mediaAsk: '每次询问', mediaCancel: '取消本次',
-      mediaPendingSummary: '本次多媒体处理：{count} 项 · {bytes} 字节',
+      mediaLossless: '无损压缩', mediaLossy: '有损压缩', mediaAsk: '每次询问', mediaChoose: '选择图片处理', mediaRetry: '选择失败，请重试',
     })[key] || key
     const API = '/api/zcode-start-plan'
     const CONFIRM_RESET_MS = 3000
@@ -98,12 +95,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const MEDIA_CSS = `
-      .zsp-btn{font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);background:transparent;padding:3px 10px;font-size:12px;line-height:18px;flex:none}
-      .zsp-media-prompt{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:1000;pointer-events:auto;box-sizing:border-box;width:max-content;max-width:calc(100vw - 24px);max-height:80vh;overflow:auto;background:var(--dsw-alias-bg-layer-2,Canvas);box-shadow:0 8px 24px rgb(0 0 0 / 18%);display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);font-size:12px}
-    `
     const CSS = `
-      ${MEDIA_CSS}
+      .zsp-btn{font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);background:transparent;padding:3px 10px;font-size:12px;line-height:18px;flex:none}
       .zsp-panel{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0;color:var(--dsw-alias-label-primary);font-size:12.5px;line-height:18px}
       .zsp-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
       .zsp-title{margin:0;font-size:13px;font-weight:600;line-height:20px}
@@ -235,11 +228,12 @@ window.__ModuleLoader__.load({
     `
 
     /** 同源 API 调用；非 2xx 抛出服务端给的可读 error。 */
-    async function api(path, body) {
+    async function api(path, body, signal) {
       const init =
         body === undefined
           ? {}
           : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+      if (signal) init.signal = signal
       const response = await fetch(API + path, init)
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
@@ -2310,6 +2304,7 @@ window.__ModuleLoader__.load({
           setBusy(true)
           try {
             await api(path, body)
+            if (path === '/media-mode') for (const listener of mediaModeListeners) listener(body.mode)
             await load()
             setError(undefined)
           } catch (caught) {
@@ -2484,67 +2479,127 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 全局浮层提示：pending 是会话级请求，用户选择只提交本次 mode。 */
-    function MediaPendingPrompt() {
-      const [pending, setPending] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const [error, setError] = useState(undefined)
-      const request = useCallback(async () => {
-        try {
-          const response = await fetch(`${API}/media-pending`)
-          const result = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}`)
-          setPending(result?.pending ?? null)
-          setError(undefined)
-          return { ok: true, mode: result?.mode, pending: result?.pending ?? null }
-        } catch (caught) {
-          setError(caught instanceof Error ? caught.message : String(caught))
-          return { ok: false }
+    const mediaModeListeners = new Set()
+
+    // 同一条草稿的附件增减共用选择。只有最后一张图片消失才结束本次选择。
+    function bindMediaDraft({ sessionId, shell, conversation, directory }, render) {
+      const blocks = conversation.blocks
+      const blockStore = blocks.storeFor(sessionId)
+      const lock = { reason: mediaLabel('mediaChoose') }
+      let mode, modeFailed, draft, disposed = false, revision = 0, expiry
+      const unlock = () => {
+        if (blockStore.getSnapshot() === lock) blocks.set(sessionId, undefined)
+      }
+      const save = (id, value) => api('/media-choice', { sessionId, id, mode: value }, AbortSignal.timeout(8000))
+      const discard = id => {
+        void save(id, 'cancel').catch(error => console.warn('[zcode] media draft cleanup', error.message))
+      }
+      function reset() {
+        clearTimeout(expiry)
+        const previous = draft
+        draft = undefined
+        if (previous?.mode && !previous.sending) discard(previous.id)
+        unlock()
+      }
+      function sync() {
+        if (disposed) return
+        const input = shell.state.getSnapshot()
+        const provider = directory.store.getSnapshot()?.current?.provider
+        const mine = provider === PROVIDER_PREFIX || provider?.startsWith(PROVIDER_PREFIX + '-acct-')
+        const ids = input?.attachmentIds ?? []
+        const hasImage = mine && ids.length && conversation.resolveDraftAttachments(ids).some(a => a.kind === 'image')
+        if (!hasImage || (mode && mode !== 'ask')) {
+          reset()
+          render(null)
+          return
         }
-      }, [])
-      useEffect(() => {
-        let active = true
-        let timer
-        let delay = 2000
-        const poll = async () => {
-          if (!active) return
-          const result = await request()
-          if (!active) return
-          delay = result.ok
-            ? (result.mode === 'ask' ? 2000 : 15000)
-            : Math.min(15000, delay * 2)
-          timer = setTimeout(poll, delay)
-        }
-        void poll()
-        return () => { active = false; clearTimeout(timer) }
-      }, [request])
-      const choose = useCallback(async (mode) => {
-        if (!pending || busy) return
-        setBusy(true)
+        draft ??= { id: crypto.randomUUID() }
+        draft.sending = input.phase === 'sending' || input.phase === 'submitting'
+        if (draft.mode && !draft.busy) unlock()
+        else if (blockStore.getSnapshot() === undefined) blocks.set(sessionId, lock)
+        if (!mode && modeFailed) return render({ retry: refresh })
+        render({ ...draft, loading: !mode, choose })
+      }
+      function updateMode(next) {
+        revision++
+        mode = next
+        sync()
+      }
+      async function refresh() {
+        const seq = ++revision
         try {
-          const response = await fetch(`${API}/media-choice`, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: pending.id, mode }),
-          })
-          const result = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}`)
-          setPending(null)
-          setError(undefined)
-        } catch (caught) {
-          setError(caught instanceof Error ? caught.message : String(caught))
-        } finally { setBusy(false) }
-      }, [pending, busy])
-      if (!pending && !error) return null
-      return h('div', { className: 'zsp-media-prompt', role: 'dialog', 'aria-label': mediaLabel('mediaMode') },
-        h('style', null, MEDIA_CSS),
-        pending ? h('span', null, mediaLabel('mediaPendingSummary').replace('{count}', String(pending.count ?? 0)).replace('{bytes}', String(pending.bytes ?? 0))) : null,
-        pending ? MEDIA_MODES.filter((mode) => mode !== 'ask').map((mode) => h('button', {
-          key: mode, className: 'zsp-btn', disabled: busy, onClick: () => void choose(mode),
-        }, mediaLabel(MEDIA_MODE_KEYS[mode]))) : null,
-        pending ? h('button', { className: 'zsp-btn', disabled: busy, onClick: () => void choose('cancel') }, mediaLabel('mediaCancel')) : null,
-        error ? h('span', { className: 'zsp-error' }, `多媒体询问状态暂不可用：${error}`) : null,
-        error ? h('button', { className: 'zsp-btn', onClick: () => void request() }, '重试') : null,
-      )
+          const result = await api('/media-mode', undefined, AbortSignal.timeout(8000))
+          if (!MEDIA_MODES.includes(result.mode)) throw new Error('MEDIA_MODE_INVALID')
+          if (!disposed && seq === revision) updateMode(result.mode)
+        } catch {
+          if (!disposed && seq === revision) { modeFailed = true; sync() }
+        }
+      }
+      async function choose(value) {
+        if (!draft || draft.busy || draft.sending || !mode) return
+        const current = draft
+        current.busy = true
+        current.failed = false
+        sync()
+        try {
+          await save(current.id, value)
+          if (disposed || draft !== current) return discard(current.id)
+          current.mode = value
+          clearTimeout(expiry)
+          expiry = setTimeout(() => {
+            if (draft === current && !current.sending) {
+              reset()
+              sync()
+            }
+          }, 29 * 60_000)
+        } catch {
+          if (draft === current) {
+            current.failed = true
+            current.mode = undefined
+            discard(current.id)
+            current.id = crypto.randomUUID()
+            void refresh()
+          }
+        } finally {
+          current.busy = false
+          if (!disposed) sync()
+        }
+      }
+      const stops = [shell.state, directory.store, blockStore].map(store => store.subscribe(sync))
+      mediaModeListeners.add(updateMode)
+      sync()
+      void refresh()
+      return () => {
+        disposed = true
+        for (const stop of stops) stop()
+        mediaModeListeners.delete(updateMode)
+        reset()
+      }
+    }
+
+    function MediaDraftControl({ sessionId, shell, conversation, directory }) {
+      const [draft, render] = useState(null)
+      React.useLayoutEffect(() => {
+        render(null)
+        if (!shell || !directory || !conversation) return
+        return bindMediaDraft({ sessionId, shell, conversation, directory }, render)
+      }, [sessionId, shell, conversation, directory])
+      if (!draft) return null
+      if (draft.retry) return h('button', { type: 'button', onClick: draft.retry }, mediaLabel('mediaRetry'))
+      return h('select', {
+        'aria-label': mediaLabel('mediaChoose'),
+        style: {
+          maxWidth: '10em', minWidth: 0, height: 28, padding: '0 4px', font: 'inherit', fontSize: 12,
+          border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 8,
+          color: draft.mode ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-primary)',
+          background: 'var(--dsw-alias-bg-layer-2)', cursor: 'pointer',
+        },
+        value: draft.mode ?? '',
+        disabled: draft.busy || draft.loading || draft.sending,
+        onChange: event => void draft.choose(event.target.value),
+      }, h('option', { disabled: true, value: '' }, mediaLabel(draft.failed ? 'mediaRetry' : 'mediaChoose')),
+      MEDIA_MODES.filter(value => value !== 'ask').map(value =>
+        h('option', { key: value, value }, mediaLabel(MEDIA_MODE_KEYS[value]))))
     }
 
     /* zcode-startplan-sidebar:begin —— 左侧栏入口（本地补丁，非上游代码） */
@@ -2577,8 +2632,8 @@ window.__ModuleLoader__.load({
     /** 词条键：宿主缺词时原样回这个 key（dsh-client-locale 的 translate 兜底 `?? key`），据此识别缺词。 */
     const PAGE_LABEL_KEY = 'sidebarLabel'
     const PAGE_LABELS = {
-      zh: { [PAGE_LABEL_KEY]: 'ZCode 账号池', mediaMode: '多媒体处理方式', mediaOriginal: '原样', mediaOfficial: '官方策略', mediaLossless: '无损压缩', mediaLossy: '有损压缩', mediaAsk: '每次询问', mediaCancel: '取消本次', mediaPendingSummary: '本次多媒体处理：{count} 项 · {bytes} 字节' },
-      en: { [PAGE_LABEL_KEY]: 'ZCode accounts', mediaMode: 'Multimedia handling', mediaOriginal: 'Original', mediaOfficial: 'Official policy', mediaLossless: 'Lossless compression', mediaLossy: 'Lossy compression', mediaAsk: 'Ask every time', mediaCancel: 'Cancel this request', mediaPendingSummary: 'Multimedia request: {count} items · {bytes} bytes' },
+      zh: { [PAGE_LABEL_KEY]: 'ZCode 账号池', mediaMode: '多媒体处理方式', mediaOriginal: '原样', mediaOfficial: '官方策略', mediaLossless: '无损压缩', mediaLossy: '有损压缩', mediaAsk: '每次询问', mediaChoose: '选择图片处理', mediaRetry: '选择失败，请重试' },
+      en: { [PAGE_LABEL_KEY]: 'ZCode accounts', mediaMode: 'Multimedia handling', mediaOriginal: 'Original', mediaOfficial: 'Official policy', mediaLossless: 'Lossless compression', mediaLossy: 'Lossy compression', mediaAsk: 'Ask every time', mediaChoose: 'Choose image handling', mediaRetry: 'Selection failed, retry' },
     }
 
     /**
@@ -2729,9 +2784,25 @@ window.__ModuleLoader__.load({
         /* zcode-startplan-sidebar:begin —— 左侧栏入口：全局面板 + 左侧栏图标，见 mountSidebarEntry。 */
         guardContribution('sidebar entry', () => mountSidebarEntry(ctx))
         /* zcode-startplan-sidebar:end */
-        guardContribution('media pending prompt', () =>
-          ctx.slots.inject(MEDIA_SLOT, () =>
-            ctx.slots.register({ name: MEDIA_SLOT, id: 'zcode-start-plan-media-pending', order: 30 }, MediaPendingPrompt) ?? NOOP_DISPOSER,
+        guardContribution('media draft selector', () =>
+          ctx.inject(['conversation', 'sessions', 'modelDirectories', 'remote', 'remote.session'], scope =>
+            scope.slots.inject(ROUTE_SLOT, () => scope.slots.register({
+              name: ROUTE_SLOT,
+              id: 'zcode-start-plan-media-draft',
+              order: 9,
+              inject: sessionId => {
+                try {
+                  const binding = scope.sessions.binding(sessionId)
+                  if (!binding) return {}
+                  const conversation = scope.conversation
+                  return { sessionId, conversation, shell: conversation.input.for(binding.ctx),
+                    directory: scope.modelDirectories.directoryFor(sessionId) }
+                } catch (error) {
+                  console.error('[zcode] media draft unavailable', error)
+                  return {}
+                }
+              },
+            }, MediaDraftControl) ?? NOOP_DISPOSER),
           ),
         )
         /**

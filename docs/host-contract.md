@@ -135,10 +135,10 @@ React 抛 `Rendered fewer hooks than expected` → 整个面板白屏。
 
 ## 多媒体设置与单次选择
 
-运行时从 settings.json 读取 mediaMode，缺省 lossless。管理入口沿用回环检查，POST /media-mode 只接受 original、official、lossless、lossy、ask。GET /media-pending 只投影最早待处理请求的随机 ID、内联图片数和字节总数，POST /media-choice 按 ID 一次性选定具体模式或 cancel。队列每个运行时最多 8 项，等待 90 秒，改模式、卸载或中止时取消。选择不会覆盖全局偏好。
+运行时从 settings.json 读取 mediaMode，缺省 lossless。管理入口沿用回环检查，POST /media-mode 只接受 original、official、lossless、lossy、ask。GET /media-mode 提供当前偏好，POST /media-choice 保存或撤销当前草稿的具体选择。每个运行时至多 64 条，按 sessionId 分隔，按草稿 id 改选、撤销，同一会话按顺序消费，30 分钟失效。全局策略变化和插件卸载时清空。
 
 ## 多媒体请求投影
 
-PlanClient 在选择账号和重试前统一转换新构造的请求副本，设置热生效。仅识别顶层 image 块，工具输出中的序列化文本不参与处理，外链不下载。原样仅校验协议与签名。默认无损，官方模式在单图处理后按 Data URL 编码大小合计 40 MiB，保护最新用户回合，按新到旧分配历史预算，不足时仅在副本中标明省略。Provider 将连续的用户消息作为一个回合，助手消息或工具回执划分回合边界。宿主附加的用户角色上下文不会遮挡同一回合的图片。询问只在新提交内联图片时等待，工具续轮按会话与附件摘要复用本次选择，最多保留 256 个摘要，未命中历史按原样处理。全局询问模式下，API 自动执行官方策略，不接受请求级策略覆盖。压缩结果不写回宿主。
+PlanClient 在选择账号和重试前统一转换新构造的请求副本，设置热生效。仅识别顶层 image 块，工具输出中的序列化文本不参与处理，外链不下载。原样仅校验协议与签名。默认无损，官方模式在单图处理后按 Data URL 编码大小合计 40 MiB，保护最新用户回合，按新到旧分配历史预算，不足时仅在副本中标明省略。Provider 将连续的用户消息作为一个回合，助手消息或工具回执划分回合边界。宿主附加的用户角色上下文不会遮挡同一回合的图片。新提交内联图片时消费已保存的选择，缺失即返回 MEDIA_CHOICE_REQUIRED，工具续轮按会话与附件摘要复用本次选择，最多保留 256 个摘要，未命中历史按原样处理。全局询问模式下，API 自动执行官方策略，不接受请求级策略覆盖。压缩结果不写回宿主。
 
-查询 /media-pending 同时返回当前全局 mode，供 shell.overlay 全局浮层在询问模式下加快刷新。浮层独立于会话输入栏和设置面板挂载。pending 仅暴露随机请求标识、数量与字节数。
+客户端通过 conversation.input.right 的 order 9 插槽观察当前会话图片草稿。询问模式下使用 conversation.blocks 原生阻止发送，选择保存成功后释放自己的锁，其他插件的锁不被覆盖。选项有效期临近时重新要求选择。通过 shell.state 跟踪发送状态，区分手动删除和发送成功后的附件清理。

@@ -9,6 +9,6 @@
   "mediaLossless": "Lossless compression",
   "mediaLossy": "Lossy compression",
   "mediaAsk": "Ask every time",
-  "mediaCancel": "Cancel this request",
-  "mediaPendingSummary": "Multimedia request: {count} items · {bytes} bytes"
+  "mediaChoose": "Choose image handling",
+  "mediaRetry": "Selection failed, retry"
 }

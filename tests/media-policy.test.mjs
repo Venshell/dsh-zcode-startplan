@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { createMediaPolicy, projectOfficial } from '../lib/media-policy.js'
-import { createMediaPrompts } from '../lib/media-settings.js'
+import { createMediaChoices } from '../lib/media-settings.js'
 import { buildUpstreamBody } from '../lib/anthropic-body.js'
 import { toGenerateOptions as fromOpenAI } from '../lib/openai-gateway.js'
 import { toGenerateOptions as fromAnthropic } from '../lib/local-endpoint.js'
@@ -33,27 +33,25 @@ test('两个 HTTP 入口与宿主附件经同一个默认无损策略，不改�
 })
 
 test('每次询问只处理新增图，工具续轮复用单次选择，API 自动采用官方策略', async () => {
-  const prompts = createMediaPrompts()
-  const policy = createMediaPolicy({ prompts, getMode: () => 'ask' })
+  const choices = createMediaChoices()
+  const policy = createMediaPolicy({ choices, getMode: () => 'ask' })
   const body = { messages: [message()] }
-  const job = policy(body, req)
-  const pending = prompts.pending()
-  assert.equal(pending.bytes, png.length)
-  prompts.choose(pending.id, 'lossy')
-  await job
+  await assert.rejects(policy(body, req), { code: 'MEDIA_CHOICE_REQUIRED' })
+  choices.save('one', 'first', 'lossy')
+  await policy(body, req)
   assert.equal(body.messages[0].content[0].source.media_type, 'image/webp')
   const next = { messages: [message(), { role: 'assistant', content: [] }, { role: 'user', content: [{ type: 'tool_result' }] }] }
   await policy(next, req)
   assert.equal(next.messages[0].content[0].source.media_type, 'image/webp')
-  assert.equal(prompts.pending(), null)
+  assert.equal(choices.take('one'), undefined)
   const modes = []
-  const apiPolicy = createMediaPolicy({ prompts, getMode: () => 'ask', encode: async (source, mode) => {
+  const apiPolicy = createMediaPolicy({ choices, getMode: () => 'ask', encode: async (source, mode) => {
     modes.push(mode)
     return source
   } })
   await apiPolicy({ messages: [message()] }, { ...req, mediaHttp: true })
   assert.deepEqual(modes, ['official'])
-  assert.equal(prompts.pending(), null)
+  assert.equal(choices.take('one'), undefined)
   await policy({ messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }] }, req)
 })
 
@@ -84,21 +82,19 @@ test('协议入口拒绝缺失字段的图片，不默认补成 PNG 或静默丢
   assert.throws(() => fromOpenAI(body({ type: 'image_url' })), { code: 'INVALID_IMAGE_DATA' })
 })
 
-test('DSH 图片后追加五条用户角色提醒仍只询问一次，工具续轮复用选择', async () => {
-  const prompts = createMediaPrompts()
-  const policy = createMediaPolicy({ prompts, getMode: () => 'ask' })
+test('DSH 图片后追加五条用户角色提醒仍消费发送前选择，工具续轮复用选择', async () => {
+  const choices = createMediaChoices()
+  const policy = createMediaPolicy({ choices, getMode: () => 'ask' })
   const reminder = () => ({ role: 'user', content: [{ type: 'text', text: '<system-reminder>context</system-reminder>' }] })
   const turn = () => [message(), { role: 'assistant', content: [] }, message(), ...Array.from({ length: 5 }, reminder)]
   const body = { messages: turn() }
-  const pending = policy(body, req)
-  assert.equal(prompts.pending()?.count, 1)
-  prompts.choose(prompts.pending().id, 'lossy')
-  await pending
+  choices.save('one', 'second', 'lossy')
+  await policy(body, req)
   assert.equal(body.messages[0].content[0].source.media_type, 'image/png')
   assert.equal(body.messages[2].content[0].source.media_type, 'image/webp')
   const next = { messages: [...turn(), { role: 'assistant', content: [] },
     { role: 'user', content: [{ type: 'tool_result' }] }, reminder()] }
   await policy(next, req)
-  assert.equal(prompts.pending(), null)
+  assert.equal(choices.take('one'), undefined)
   assert.equal(next.messages[2].content[0].source.media_type, 'image/webp')
 })

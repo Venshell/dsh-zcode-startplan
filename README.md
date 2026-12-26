@@ -104,9 +104,9 @@ A/B 消融证据）。
 
 ### 多媒体处理
 
-账号池面板的「多媒体处理方式」可设为原样、官方策略、无损压缩（默认）、有损压缩或每次询问。选择「每次询问」时，发送新图片后，DSH 窗口底部会浮出本次选择框；该选择仅影响当前请求，支持取消，不会改写全局设置。
+账号池面板的「多媒体处理方式」可设为原样、官方策略、无损压缩（默认）、有损压缩或每次询问。选择「每次询问」时，在 ZCode 会话加入第一张图片后，请在账号用量左侧选择处理方式。选择前暂停文字编辑、追加图片和发送，原有草稿保留。选完即可继续编辑，不会自动发送。同一条消息的所有图片共用本次选择，发送前可改选。删除全部图片或发送成功后，下一条含图消息重新选择。
 
-本地管理 API 由宿主挂载在 `/api/zcode-start-plan` 下：`POST /media-mode` 的 JSON 请求体为 `{ "mode": "original|official|lossless|lossy|ask" }`。`GET /media-pending` 返回当前待询问项，存在时形如 `{ "pending": { "id": "…", "count": 1, "bytes": 1234 } }`。提交本次选择用 `POST /media-choice`，请求体为 `{ "id": "…", "mode": "original|official|lossless|lossy|cancel" }`；`cancel` 只取消本次选择，不改变全局模式。
+本地管理 API 由宿主挂载在 `/api/zcode-start-plan` 下：`POST /media-mode` 的 JSON 请求体为 `{ "mode": "original|official|lossless|lossy|ask" }`。GET /media-mode 读取当前偏好。DSH 客户端通过 POST /media-choice 提交会话标识 sessionId、草稿标识 id 和本次 mode，取消草稿时 mode 为 cancel。选择不会改写全局偏好。
 
 插件和本地 API 共用这一项全局设置。选择「每次询问」时，两个 API 接口自动使用官方策略，不弹窗，客户端照常发送标准 OpenAI 或 Anthropic 请求即可。官方策略限制图片最长边为 2000 像素，单图最多 3.75 MiB，媒体预算为 40 MiB，优先保留当前图片和较新的历史图片。处理只影响本次请求，不改原附件，也不下载外链。
 
