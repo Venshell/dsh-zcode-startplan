@@ -143,3 +143,21 @@ test('底层 cancel 永不结算时，JSON 和 SSE 仍按首内容预算返回�
     assert.equal(body.locked, false)
   }
 })
+
+test('首内容交接后流内静默超时也取消上游并释放锁', { timeout: 1500 }, async () => {
+  let cancelled = false
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(sse('content_block_delta', {
+        type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '开始' },
+      })))
+    },
+    cancel() { cancelled = true; return new Promise(() => {}) },
+  })
+  const head = await readContentHead(body, { timeoutMs: 10, headTimeoutMs: 500 })
+  assert.equal(head.hasContent, true)
+  await assert.rejects(head.decoder.read(), { phase: 'body', timeoutMs: 10 })
+  assert.equal(cancelled, true)
+  assert.equal(body.locked, false)
+  assert.equal((await head.decoder.read()).done, true)
+})
