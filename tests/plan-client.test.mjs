@@ -103,11 +103,31 @@ const response = (status, body, contentType = 'text/event-stream') => ({
   ok: status >= 200 && status < 300,
   status,
   headers: new Headers({ 'content-type': contentType }),
-  body,
+  body: typeof body === 'string' ? new Response(body).body : body,
   text: async () => (typeof body === 'string' ? body : ''),
 })
 
 const baseOptions = { model: 'GLM-5.3-Flash', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }
+
+test('成功与失败响应超限均直接返回错误，不重试或标记账号额度', async () => {
+  for (const status of [200, 500]) {
+    const pool = fakePool([{ id: 'acct-a', credential: CREDENTIAL }, { id: 'acct-b', credential: CREDENTIAL }])
+    let calls = 0
+    let cancelled = false
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(32 * 1024 * 1024 + 1)) },
+      cancel() { cancelled = true },
+    })
+    const client = new ZcodePlanClient({
+      pool, minter: fakeMinter(),
+      fetchImpl: async () => { calls++; return response(status, body, 'application/json') },
+    })
+    await assert.rejects(client.call({ options: baseOptions }), { code: 'ZCODE_RESPONSE_TOO_LARGE' })
+    assert.equal(calls, 1)
+    assert.equal(cancelled, true)
+    assert.deepEqual(pool.list().map((entry) => entry.model_rate_limits), [{}, {}])
+  }
+})
 
 test('先不带 captcha 探测；被 3007 拒后才产出并重试', async () => {
   const seen = []
