@@ -950,43 +950,53 @@ test('最终请求按 UTF-8 字节拦截，发生在发送前', async () => {
   await assert.rejects(client.call({ options: { ...baseOptions, messages } }), { status: 413, code: 'REQUEST_BODY_TOO_LARGE' })
 })
 
-test('两种 HTTP 接口均可接收超过 32 MiB 的真实 PNG 请求，默认无损压缩后保留上游错误码', async t => {
-  const { createRequire } = await import('node:module')
-  const sharp = createRequire(import.meta.url)('sharp')
-  const { startOpenAiGateway } = await import('../lib/openai-gateway.js')
-  const { startLocalEndpoint } = await import('../lib/local-endpoint.js')
-  const png = await sharp({ create: { width: 3000, height: 3000, channels: 3, background: '#343635' } })
-    .png({ compressionLevel: 0 }).toBuffer()
-  const data = png.toString('base64')
-  assert.ok(data.length > 32 * 1024 * 1024)
-  const sent = []
-  const planClient = new ZcodePlanClient({
-    pool: fakePool(), minter: fakeMinter(),
-    fetchImpl: async (_, init) => {
-      sent.push(JSON.parse(init.body).messages.at(-1).content.find(b => b.type === 'image').source)
-      return response(400, JSON.stringify({ code: 1261, msg: 'prompt is too long' }), 'application/json')
-    },
-  })
-  const token = 'sk-' + 'ab'.repeat(24)
-  const opts = { planClient, port: 0, token, models: async () => [],
-    findDistributionKey: () => ({ token, enabled: true, usage: {} }) }
-  for (const [start, path, block] of [
-    [startOpenAiGateway, '/chat/completions', { type: 'image_url', image_url: { url: 'data:image/png;base64,' + data } }],
-    [startLocalEndpoint, '/v1/messages', { type: 'image', source: { type: 'base64', media_type: 'image/png', data } }],
-  ]) {
-    const server = await start(opts)
-    t.after(() => server.close())
-    const res = await fetch(server.baseUrl + path, { method: 'POST',
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: baseOptions.model, messages: [{ role: 'user', content: [block] }] }),
+for (const [mode, edge, threshold] of [['lossless', 3000, 32], ['ask', 4200, 64]]) {
+  test(`双 API 接收超过 ${threshold} MiB 的 PNG，按全局 ${mode} 处理后保留上游错误码`, async t => {
+    const { createRequire } = await import('node:module')
+    const sharp = createRequire(import.meta.url)('sharp')
+    const { startOpenAiGateway } = await import('../lib/openai-gateway.js')
+    const { startLocalEndpoint } = await import('../lib/local-endpoint.js')
+    const png = await sharp({ create: { width: edge, height: edge, channels: 3, background: '#343635' } })
+      .png({ compressionLevel: 0 }).toBuffer()
+    const data = png.toString('base64')
+    assert.ok(data.length > threshold * 1024 * 1024)
+    const sent = []
+    const planClient = new ZcodePlanClient({
+      getMediaMode: () => mode,
+      pool: fakePool(), minter: fakeMinter(),
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(init.body).messages.at(-1).content.find(b => b.type === 'image').source)
+        return response(400, JSON.stringify({ code: 1261, msg: 'prompt is too long' }), 'application/json')
+      },
     })
-    const { error } = await res.json()
-    assert.equal(res.status, 400, error?.message)
-    assert.equal(error.type, '1261')
-  }
-  assert.equal(sent.length, 2)
-  assert.deepEqual(sent[0], sent[1])
-  assert.ok(sent[0].data.length < data.length)
-  assert.equal(sent[0].media_type, 'image/png')
-  assert.deepEqual(await sharp(Buffer.from(sent[0].data, 'base64')).raw().toBuffer(), await sharp(png).raw().toBuffer())
-})
+    const token = 'sk-' + 'ab'.repeat(24)
+    const opts = { planClient, port: 0, token, models: async () => [],
+      findDistributionKey: () => ({ token, enabled: true, usage: {} }) }
+    for (const [start, path, block] of [
+      [startOpenAiGateway, '/chat/completions', { type: 'image_url', image_url: { url: 'data:image/png;base64,' + data } }],
+      [startLocalEndpoint, '/v1/messages', { type: 'image', source: { type: 'base64', media_type: 'image/png', data } }],
+    ]) {
+      const server = await start(opts)
+      t.after(() => server.close())
+      const res = await fetch(server.baseUrl + path, { method: 'POST',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: baseOptions.model, messages: [{ role: 'user', content: [block] }] }),
+      })
+      const { error } = await res.json()
+      assert.equal(res.status, 400, error?.message)
+      assert.equal(error.type, '1261')
+    }
+    assert.equal(sent.length, 2)
+    assert.deepEqual(sent[0], sent[1])
+    assert.ok(sent[0].data.length < data.length)
+    if (mode === 'ask') {
+      assert.equal(sent[0].media_type, 'image/webp')
+      const bytes = Buffer.from(sent[0].data, 'base64')
+      assert.ok(bytes.length <= 3.75 * 1024 * 1024)
+      assert.equal((await sharp(bytes).metadata()).width, 2000)
+      return
+    }
+    assert.equal(sent[0].media_type, 'image/png')
+    assert.deepEqual(await sharp(Buffer.from(sent[0].data, 'base64')).raw().toBuffer(), await sharp(png).raw().toBuffer())
+  })
+}
