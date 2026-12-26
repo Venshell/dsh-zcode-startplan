@@ -20,7 +20,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-const SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
 const BEGIN = '/* zcode-startplan-sidebar:begin'
 /** 补丁块插在 Panel 之后、原来的 `return {` 之前 —— 这里就是它的结尾锚点。 */
