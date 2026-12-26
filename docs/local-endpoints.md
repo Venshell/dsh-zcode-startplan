@@ -40,6 +40,10 @@ openaiGateway: { enabled: true, port: 17900 }
 ⚠ token 持久化在 `<dataDir>\endpoint-token.txt`：**端口与 token 都不能每次变**
 （profile 里配好的 `baseURL`/`apiKeyEnv` 会随重启失效）。
 
+## 流式响应背压
+
+两个推理端点在写缓冲满时暂停消费上游。等待排空超过 30 秒时断开连接，客户端断开时取消上游请求。
+
 ## 请求体预算
 
 两个推理入口按实际请求体限制为 32 MiB，管理入口为 64 KiB。超限时停止缓存、丢弃余量并响应 HTTP 413，业务处理不会执行。
