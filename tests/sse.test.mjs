@@ -136,3 +136,12 @@ test('readContentHead: 非流式 JSON 走结构判定', async () => {
   assert.equal(head.jsonMode, true)
   assert.equal(head.head[0].data.content[0].text, 'ok')
 })
+
+test('底层 cancel 永不结算时，JSON 和 SSE 仍按首内容预算返回并释放锁', { timeout: 1500 }, async () => {
+  for (const contentType of ['application/json', 'text/event-stream']) {
+    const body = new ReadableStream({ cancel: () => new Promise(() => {}) })
+    const result = await readContentHead(body, { contentType, headTimeoutMs: 10 })
+    assert.equal(result.timeoutError.code, 'ZCODE_HEAD_TIMEOUT')
+    assert.equal(body.locked, false)
+  }
+})
