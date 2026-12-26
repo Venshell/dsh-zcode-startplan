@@ -1,0 +1,73 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { createMediaPolicy, projectOfficial } from '../lib/media-policy.js'
+import { createMediaPrompts } from '../lib/media-settings.js'
+import { buildUpstreamBody } from '../lib/anthropic-body.js'
+import { toGenerateOptions as fromOpenAI } from '../lib/openai-gateway.js'
+import { toGenerateOptions as fromAnthropic } from '../lib/local-endpoint.js'
+
+const sharp = createRequire(import.meta.url)('sharp')
+const png = await sharp({ create: { width: 240, height: 320, channels: 4, background: '#ff000080' } }).png({ compressionLevel: 0 }).toBuffer()
+const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }
+const req = { options: { sessionId: 'one' } }
+const message = () => ({ role: 'user', content: [structuredClone(image)] })
+
+test('两个 HTTP 入口与宿主附件经同一个默认无损策略，不改原始图片', async () => {
+  const options = [
+    fromOpenAI({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + image.source.data } }] }] }),
+    fromAnthropic({ messages: [message()] }),
+    { messages: [{ role: 'user', content: [{ type: 'image', attachment: { attachmentId: 'a', mediaType: 'image/png' } }] }] },
+  ]
+  const policy = createMediaPolicy()
+  for (const input of options) {
+    const original = structuredClone(input)
+    const body = buildUpstreamBody({ options: { ...input, model: 'GLM-5.4' }, supportsImages: true,
+      resolvedImages: new Map([['a', { data: png, ref: { mediaType: 'image/png' } }]]) })
+    await policy(body, req)
+    const out = Buffer.from(body.messages[0].content.at(-1).source.data, 'base64')
+    assert.ok(out.length < png.length)
+    assert.deepEqual(await sharp(out).raw().toBuffer(), await sharp(png).raw().toBuffer())
+    assert.deepEqual(input, original)
+  }
+})
+
+test('每次询问只处理新增图，工具续轮复用单次选择，HTTP 要求显式选择', async () => {
+  const prompts = createMediaPrompts()
+  const policy = createMediaPolicy({ prompts, getMode: () => 'ask' })
+  const body = { messages: [message()] }
+  const job = policy(body, req)
+  const pending = prompts.pending()
+  assert.equal(pending.bytes, png.length)
+  prompts.choose(pending.id, 'lossy')
+  await job
+  assert.equal(body.messages[0].content[0].source.media_type, 'image/webp')
+  const next = { messages: [message(), { role: 'assistant', content: [] }, { role: 'user', content: [{ type: 'tool_result' }] }] }
+  await policy(next, req)
+  assert.equal(next.messages[0].content[0].source.media_type, 'image/webp')
+  assert.equal(prompts.pending(), null)
+  await assert.rejects(policy(body, { ...req, mediaHttp: true }), { code: 'MEDIA_CHOICE_REQUIRED' })
+  const raw = { messages: [message()] }
+  await policy(raw, { ...req, mediaHttp: true, mediaModeOverride: 'original' })
+  assert.deepEqual(raw.messages[0], message())
+  await policy({ messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }] }, req)
+})
+
+test('官方预算按编码后大小，保护当前图片并优先保留较新历史', () => {
+  const items = [0, 1, 2].map(index => {
+    const content = message().content
+    return { content, pos: 0, block: content[0], index }
+  })
+  const bytes = image.source.data.length + 'data:image/png;base64,'.length
+  projectOfficial(items, 2, 2 * bytes)
+  assert.deepEqual(items.map(i => i.content[0].type), ['text', 'image', 'image'])
+  assert.throws(() => projectOfficial(items, 2, bytes - 1), { code: 'MEDIA_CURRENT_TOO_LARGE' })
+})
+
+test('原样模式仍拒绝非法 MIME、padding 与伪装成 URL 的 data', async () => {
+  const policy = createMediaPolicy({ getMode: () => 'original' })
+  for (const source of [{ ...image.source, media_type: 'image/svg+xml' }, { ...image.source, data: 'AAA' },
+    { ...image.source, data: 'x===' }, { type: 'url', url: 'data:image/png;bad' }]) {
+    await assert.rejects(policy({ messages: [{ role: 'user', content: [{ type: 'image', source }] }] }, req), { code: 'INVALID_IMAGE_DATA' })
+  }
+})

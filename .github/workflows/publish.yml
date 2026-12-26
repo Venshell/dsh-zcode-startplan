@@ -51,6 +51,7 @@ jobs:
             }
           "
 
+      - run: npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --package-lock=false
       - run: npm run check
       - name: Verify with the real attachment host
         run: |

@@ -136,3 +136,7 @@ React 抛 `Rendered fewer hooks than expected` → 整个面板白屏。
 ## 多媒体设置与单次选择
 
 运行时从 settings.json 读取 mediaMode，缺省 lossless。管理入口沿用回环检查，POST /media-mode 只接受 original、official、lossless、lossy、ask。GET /media-pending 只投影最早待处理请求的随机 ID、内联图片数和字节总数，POST /media-choice 按 ID 一次性选定具体模式或 cancel。队列每个运行时最多 8 项，等待 90 秒，改模式、卸载或中止时取消。选择不会覆盖全局偏好。
+
+## 多媒体请求投影
+
+PlanClient 在选择账号和重试前统一转换新构造的请求副本，设置热生效。仅识别顶层 image 块，工具输出中的序列化文本不参与处理，外链不下载。原样仅校验协议与签名。默认无损，官方模式在单图处理后按 Data URL 编码大小合计 40 MiB，保护最新用户回合，按新到旧分配历史预算，不足时仅在副本中标明省略。询问只在新提交内联图片时等待，工具续轮按会话与附件摘要复用本次选择，最多保留 256 个摘要，未命中历史按原样处理。HTTP 询问模式对含图请求要求 media_mode。压缩结果不写回宿主。
