@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { createMediaCodec } from '../lib/media-codec.js'
 
 const require = createRequire(import.meta.url)
-const sharp = require(process.env.SHARP_ENTRY ?? 'sharp')
+const sharp = require('sharp')
 const source = (bytes, media_type = 'image/png') => ({ type: 'base64', media_type, data: bytes.toString('base64') })
 
 test('lossless 保持尺寸与 alpha，并在无收益时原样返回', async () => {
@@ -18,6 +18,14 @@ test('lossless 保持尺寸与 alpha，并在无收益时原样返回', async ()
   const alreadyPng = await sharp(png).png({ compressionLevel: 9 }).toBuffer()
   const unchanged = source(alreadyPng)
   assert.equal(await codec(unchanged, 'lossless'), unchanged)
+})
+
+test('MIME 必须与真实格式一致，official 预算内原样保留小图', async () => {
+  const png = await sharp({ create: { width: 32, height: 24, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 0.5 } } }).png().toBuffer()
+  const codec = createMediaCodec({ sharp })
+  const image = source(png)
+  assert.equal(await codec(image, 'official'), image)
+  await assert.rejects(codec({ ...image, media_type: 'image/jpeg' }, 'lossy'), { code: 'MEDIA_MIME_MISMATCH' })
 })
 
 test('有损降采样，官方模式满足边长与体积上限', async () => {
@@ -36,6 +44,6 @@ test('有损降采样，官方模式满足边长与体积上限', async () => {
 test('动画明确拒绝，非法模式和超像素输入返回分类错误', async () => {
   const animatedSharp = () => ({ metadata: async () => ({ pages: 2, width: 2, height: 2, format: 'gif' }) })
   const animatedCodec = createMediaCodec({ sharp: animatedSharp })
-  await assert.rejects(animatedCodec(source(Buffer.from('animated')), 'lossy'), { code: 'MEDIA_ANIMATION_UNSUPPORTED' })
+  await assert.rejects(animatedCodec(source(Buffer.from('GIF89a'), 'image/gif'), 'lossy'), { code: 'MEDIA_ANIMATION_UNSUPPORTED' })
   await assert.rejects(createMediaCodec({ sharp })(source(Buffer.from('bad')), 'what'), { code: 'MEDIA_MODE_INVALID' })
 })
