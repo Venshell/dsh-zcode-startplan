@@ -13,10 +13,54 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { toGenerateOptions, resolveEndpointToken } from '../lib/local-endpoint.js'
+import { toGenerateOptions, resolveEndpointToken, startLocalEndpoint } from '../lib/local-endpoint.js'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+test('HTTP 端点校验 head 与 decoder 的终止状态', async () => {
+  const ev = (type, fields = {}) => ({ event: type, data: { type, ...fields } })
+  const message = { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+  const delta = ev('message_delta', { delta: { stop_reason: 'end_turn' } })
+  const error = ev('error', { error: { type: 'api_error', message: 'failed' } })
+  let result
+  const endpoint = await startLocalEndpoint({
+    port: 0, token: 'test-token', models: async () => [],
+    planClient: { call: async () => {
+      let index = 0
+      return { head: result.head, decoder: { async read() {
+        return index < result.tail.length ? { value: result.tail[index++] } : { done: true }
+      } } }
+    } },
+  })
+  try {
+    for (const scenario of [
+      { head: [delta], tail: [], ok: false },
+      { head: [], tail: [delta], ok: false },
+      { head: [error], tail: [], ok: false },
+      { head: [], tail: [error], ok: false },
+      { head: [delta], tail: [ev('message_stop')], ok: true },
+      { head: [ev('message', message)], tail: [], ok: true, full: true },
+      { head: [], tail: [ev('message', message)], ok: true, full: true },
+    ]) {
+      result = scenario
+      for (const stream of [false, true]) {
+        const response = await fetch(`${endpoint.baseUrl}/v1/messages`, {
+          method: 'POST', headers: { 'x-api-key': 'test-token', 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'test', messages: [{ role: 'user', content: 'hi' }], stream }),
+        })
+        const body = await response.text()
+        assert.equal(response.status, stream || scenario.ok ? 200 : 502)
+        if (stream) {
+          assert.equal((body.match(/event: error\n/g) ?? []).length, scenario.ok ? 0 : 1)
+          assert.equal(body.includes('event: message_stop'), scenario.ok)
+        } else if (scenario.full) assert.deepEqual(JSON.parse(body), message)
+      }
+    }
+  } finally {
+    await endpoint.close()
+  }
+})
 
 test('端点令牌持久化、重启复用与环境变量覆盖', () => {
   const dir = mkdtempSync(join(tmpdir(), 'zcode-token-'))

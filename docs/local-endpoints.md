@@ -106,3 +106,11 @@ openaiGateway: { enabled: true, port: 17900 }
 转换前扫描历史中的可用工具调用。缺少对应调用的工具结果会被剔除。
 同一 id 同时出现有效和无效调用时，保留有效调用及其结果。缺失结果 id
 仍按请求格式错误处理。
+
+## 共享终止判定
+
+宿主适配器与本地两个 HTTP 出口共用翻译器的终止判定。只有
+`message_stop` 或带 content 和 stop_reason 的完整 message 才表示成功。
+`message_delta` 后 EOF 仍视为截断。本地 Anthropic 端点非流式返回 502，
+流式发送一帧错误；完整 message 在流式出口展开为标准 SSE 事件。
+流式转发逐帧等待写入，终止观察不缓存正文和工具参数。

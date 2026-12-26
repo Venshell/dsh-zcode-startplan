@@ -13,6 +13,7 @@ test('text 块：block-start → text-delta → block-end，最后 usage → fin
   out.push(...translator.push(ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Hi' } })))
   out.push(...translator.push(ev('content_block_stop', { index: 0 })))
   out.push(...translator.push(ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 7 } })))
+  translator.push(ev('message_stop'))
   out.push(...translator.finish())
 
   assert.deepEqual(out.map((chunk) => chunk.type), [
@@ -38,6 +39,7 @@ test('tool_use：参数以原始 JSON 字符串增量下发，stop_reason=tool_u
   out.push(...translator.push(ev('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: '{"cmd":' } })))
   out.push(...translator.push(ev('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: '"ls"}' } })))
   out.push(...translator.push(ev('message_delta', { delta: { stop_reason: 'tool_use' } })))
+  translator.push(ev('message_stop'))
   out.push(...translator.finish())
 
   /** ⚠ 宿主 assembler 读 `blockType`（字符串），不是 `block`（对象）。 */
@@ -118,10 +120,11 @@ test('流内 error 事件 → terminal finish 错误 chunk（带稳定失败码�
   assert.match(finish.reason.failure.message, /3012/)
 })
 
-test('finish 之前必定先发 usage（DSH 协议顺序）', () => {
+test('没有终止事件时返回错误', () => {
   const translator = new AnthropicStreamTranslator()
   const out = translator.finish()
-  assert.deepEqual(out.map((chunk) => chunk.type), ['usage', 'finish'])
+  assert.deepEqual(out.map((chunk) => chunk.type), ['finish'])
+  assert.equal(out[0].reason.kind, 'error')
 })
 
 test('严格收尾要求 message_stop，完整消息可直接翻译', () => {
