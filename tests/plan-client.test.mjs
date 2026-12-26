@@ -924,3 +924,28 @@ test('非闸门失败（额度用尽）不抓版本页', async () => {
     resetVersionGateState()
   }
 })
+
+test('上游 413 或上下文 1261 直接返回，不换号、不标记额度', async () => {
+  for (const status of [413, 400, 200]) {
+    const pool = fakePool([{ id: 'acct-a', credential: CREDENTIAL }, { id: 'acct-b', credential: CREDENTIAL }])
+    let calls = 0
+    const client = new ZcodePlanClient({
+      pool, minter: fakeMinter(),
+      fetchImpl: async () => {
+        calls++
+        return response(status, JSON.stringify({ code: 1261, msg: 'prompt is too long' }), 'application/json')
+      },
+    })
+    await assert.rejects(client.call({ options: baseOptions }), {
+      status: status === 413 ? 413 : 400, code: status === 413 ? 'REQUEST_BODY_TOO_LARGE' : '1261', expose: true,
+    })
+    assert.equal(calls, 1)
+    assert.deepEqual(pool.list().map(entry => entry.model_rate_limits), [{}, {}])
+  }
+})
+
+test('最终请求按 UTF-8 字节拦截，发生在发送前', async () => {
+  const client = new ZcodePlanClient({ pool: fakePool(), minter: fakeMinter(), fetchImpl: assert.fail })
+  const messages = [{ role: 'user', content: [{ type: 'text', text: '图'.repeat(22 * 1024 * 1024) }] }]
+  await assert.rejects(client.call({ options: { ...baseOptions, messages } }), { status: 413, code: 'REQUEST_BODY_TOO_LARGE' })
+})
