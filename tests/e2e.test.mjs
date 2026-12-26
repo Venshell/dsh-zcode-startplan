@@ -102,12 +102,9 @@ test('adapter.stream：产出合法的 DSH chunk 序列（以 usage + finish 收
 
 test('adapter.stream：上游失败时以 terminal finish 错误 chunk 收尾（不抛异常）', async (t) => {
   const { adapter } = await makeAdapter(t, {
-    fetchImpl: async () => ({
-      ok: false,
-      status: 403,
-      headers: new Headers({ 'content-type': 'application/json' }),
-      text: async () => '{"code":3012,"msg":"request has been blocked due to unusual activity."}',
-    }),
+    fetchImpl: async () => Response.json({
+      code: 3012, msg: 'request has been blocked due to unusual activity.',
+    }, { status: 403 }),
   })
 
   const chunks = []
