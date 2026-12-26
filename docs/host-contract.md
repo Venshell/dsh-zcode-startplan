@@ -132,3 +132,7 @@ React 抛 `Rendered fewer hooks than expected` → 整个面板白屏。
 宿主可以组装已收到的内容，工具执行必须以成功的 `tool-calls` 终态为前提。
 缺少 `message_stop` 的流不会发送成功 usage 或 stop。完整 message 可以正常结束。
 块关闭只满足 assembler 的形状要求，不能作为执行工具的授权。
+
+## 多媒体设置与单次选择
+
+运行时从 settings.json 读取 mediaMode，缺省 lossless。管理入口沿用回环检查，POST /media-mode 只接受 original、official、lossless、lossy、ask。GET /media-pending 只投影最早待处理请求的随机 ID、内联图片数和字节总数，POST /media-choice 按 ID 一次性选定具体模式或 cancel。队列每个运行时最多 8 项，等待 90 秒，改模式、卸载或中止时取消。选择不会覆盖全局偏好。
