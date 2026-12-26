@@ -102,6 +102,14 @@ A/B 消融证据）。
 
 ## 快速上手
 
+### 多媒体处理
+
+账号池面板的「多媒体处理方式」可设为原样、官方策略、无损压缩（默认）、有损压缩或每次询问。选择「每次询问」后，新出现的待处理多媒体会在聊天输入区显示本次选择框；该选择仅影响当前请求，支持取消，不会改写全局设置。
+
+本地管理 API 由宿主挂载在 `/api/zcode-start-plan` 下：`POST /media-mode` 的 JSON 请求体为 `{ "mode": "original|official|lossless|lossy|ask" }`。`GET /media-pending` 返回当前待询问项，存在时形如 `{ "pending": { "id": "…", "count": 1, "bytes": 1234 } }`。提交本次选择用 `POST /media-choice`，请求体为 `{ "id": "…", "mode": "original|official|lossless|lossy|cancel" }`；`cancel` 只取消本次选择，不改变全局模式。
+
+第三方客户端调用本地 `/v1/messages` 或 `/v1/chat/completions` 时，每个请求体都必须包含 `media_mode`，值为 `original`、`official`、`lossless` 或 `lossy` 之一。此字段指定本次请求处理方式；`ask` 仅用于全局设置，不能作为请求体的 `media_mode` 值。
+
 1. 面板「添加账号」→ 渠道 `bigmodel` / `zai` → 浏览器授权 → 自动入池
 2. 模型选择器选 **「ZCode Start Plan」**（统一选号，快过期先用）或
    **「ZCode Start Plan · <昵称>」**（钉定单账号）

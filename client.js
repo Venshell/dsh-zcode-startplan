@@ -61,6 +61,10 @@ window.__ModuleLoader__.load({
     const PROVIDER_PREFIX = 'zcode-start-plan'
     /** 轮询间隔：路由是进程内状态，没有推送通道（对齐 workbuddy 的 60s 节奏，路由变化快所以更密）。 */
     const ROUTING_POLL_MS = 2000
+    const MEDIA_MODES = ['original', 'official', 'lossless', 'lossy', 'ask']
+    const MEDIA_MODE_LABELS = {
+      original: '原样', official: '官方策略', lossless: '无损压缩', lossy: '有损压缩', ask: '每次询问',
+    }
     const API = '/api/zcode-start-plan'
     const CONFIRM_RESET_MS = 3000
 
@@ -93,6 +97,8 @@ window.__ModuleLoader__.load({
       .zsp-muted{color:var(--dsw-alias-label-tertiary);font-size:12px;word-break:break-word;min-width:0}
       .zsp-spacer{flex:1}
       .zsp-btn{font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);background:transparent;padding:3px 10px;font-size:12px;line-height:18px;flex:none}
+      .zsp-media-mode{justify-content:space-between;flex-wrap:wrap}.zsp-media-mode select{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);padding:4px 8px}
+      .zsp-media-prompt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);font-size:12px}
       .zsp-btn:hover:enabled{background:var(--dsw-alias-interactive-bg-hover)}
       .zsp-btn:disabled{cursor:default;opacity:.55}
       .zsp-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
@@ -2349,6 +2355,7 @@ window.__ModuleLoader__.load({
       const accounts = data !== undefined && Array.isArray(data.accounts) ? data.accounts : undefined
       /** 统一选号栏位当前是否显示（关掉 = 模型列表只留每账号一栏）。 */
       const unifiedVisible = data?.unifiedModelList !== false
+      const mediaMode = MEDIA_MODES.includes(data?.mediaMode) ? data.mediaMode : 'lossless'
 
       return h(
         'section',
@@ -2373,6 +2380,15 @@ window.__ModuleLoader__.load({
          * 数据来自懒加载的 balances —— 未加载完的账号不计入（下方注明）。
          */
         h(TotalQuota, { accounts, balances }),
+        h('div', { className: 'zsp-row zsp-media-mode' },
+          h('span', { className: 'zsp-name' }, '多媒体处理方式'),
+          h('select', {
+            value: mediaMode,
+            disabled: busy,
+            'aria-label': '多媒体处理方式',
+            onChange: (event) => void act('/media-mode', { mode: event?.target?.value }),
+          }, MEDIA_MODES.map((mode) => h('option', { key: mode, value: mode }, MEDIA_MODE_LABELS[mode]))),
+        ),
         error !== undefined ? h('p', { className: 'zsp-error' }, error) : null,
         /** 成功提示（清除限流）：与红色错误分开配色，几秒后自动消失。 */
         notice !== undefined ? h('p', { className: 'zsp-muted', 'data-notice': 'true' }, `✓ ${notice}`) : null,
@@ -2454,6 +2470,64 @@ window.__ModuleLoader__.load({
               '⚠ 账号库当前是内存库（数据目录不可写），重启后账号会消失。',
             )
           : null,
+      )
+    }
+
+    /** 全局 composer 提示：pending 是会话级请求，用户选择只提交本次 mode。 */
+    function MediaPendingPrompt() {
+      const [pending, setPending] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(undefined)
+      const request = useCallback(async () => {
+        try {
+          const response = await fetch(`${API}/media-pending`)
+          const result = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}`)
+          setPending(result?.pending ?? null)
+          setError(undefined)
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught))
+        }
+      }, [])
+      useEffect(() => {
+        let active = true
+        let timer
+        let delay = 2000
+        const poll = async () => {
+          if (!active) return
+          await request()
+          if (!active) return
+          timer = setTimeout(poll, delay)
+          delay = Math.min(15000, delay * 2)
+        }
+        void poll()
+        return () => { active = false; clearTimeout(timer) }
+      }, [request])
+      const choose = useCallback(async (mode) => {
+        if (!pending || busy) return
+        setBusy(true)
+        try {
+          const response = await fetch(`${API}/media-choice`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: pending.id, mode }),
+          })
+          const result = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(result?.error || `HTTP ${response.status}`)
+          setPending(null)
+          setError(undefined)
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught))
+        } finally { setBusy(false) }
+      }, [pending, busy])
+      if (!pending && !error) return null
+      return h('div', { className: 'zsp-media-prompt', role: 'status' },
+        pending ? h('span', null, `本次多媒体处理：${pending.count ?? 0} 项 · ${pending.bytes ?? 0} 字节`) : null,
+        pending ? MEDIA_MODES.filter((mode) => mode !== 'ask').map((mode) => h('button', {
+          key: mode, className: 'zsp-btn', disabled: busy, onClick: () => void choose(mode),
+        }, MEDIA_MODE_LABELS[mode])) : null,
+        pending ? h('button', { className: 'zsp-btn', disabled: busy, onClick: () => void choose('cancel') }, '取消本次') : null,
+        error ? h('span', { className: 'zsp-error' }, `多媒体询问状态暂不可用：${error}`) : null,
+        error ? h('button', { className: 'zsp-btn', onClick: () => void request() }, '重试') : null,
       )
     }
 
@@ -2695,6 +2769,13 @@ window.__ModuleLoader__.load({
             ),
           )
         })
+        guardContribution('media pending prompt', () =>
+          ctx.slots.inject(ROUTE_SLOT, () =>
+            guardContribution('media pending prompt', () =>
+              ctx.slots.register({ name: ROUTE_SLOT, id: 'zcode-start-plan-media-pending', order: 30 }, MediaPendingPrompt) ?? NOOP_DISPOSER,
+            ),
+          ),
+        )
       },
     }
   },
