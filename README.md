@@ -104,7 +104,7 @@ A/B 消融证据）。
 
 ### 多媒体处理
 
-账号池面板的「多媒体处理方式」可设为原样、官方策略、无损压缩（默认）、有损压缩或每次询问。选择「每次询问」后，在 DSH 会话发送新图片后，输入框下方会显示本次选择框；该选择仅影响当前请求，支持取消，不会改写全局设置。
+账号池面板的「多媒体处理方式」可设为原样、官方策略、无损压缩（默认）、有损压缩或每次询问。选择「每次询问」时，发送新图片后，DSH 窗口底部会浮出本次选择框；该选择仅影响当前请求，支持取消，不会改写全局设置。
 
 本地管理 API 由宿主挂载在 `/api/zcode-start-plan` 下：`POST /media-mode` 的 JSON 请求体为 `{ "mode": "original|official|lossless|lossy|ask" }`。`GET /media-pending` 返回当前待询问项，存在时形如 `{ "pending": { "id": "…", "count": 1, "bytes": 1234 } }`。提交本次选择用 `POST /media-choice`，请求体为 `{ "id": "…", "mode": "original|official|lossless|lossy|cancel" }`；`cancel` 只取消本次选择，不改变全局模式。
 

@@ -11,14 +11,14 @@ test('多媒体设置支持五种模式，summary 默认值为无损压缩并提
   assert.match(client, /act\('\/media-mode', \{ mode: event\?\.target\?\.value \}\)/)
 })
 
-test('聊天 composer 全局待询问可四选一或取消，带请求 id 且轮询清理定时器', () => {
+test('桌面浮层全局待询问可四选一或取消，带请求 id 且轮询清理定时器', () => {
   assert.match(client, /fetch\(`\$\{API\}\/media-pending`\)/)
   assert.match(client, /fetch\(`\$\{API\}\/media-choice`/)
   assert.match(client, /JSON\.stringify\(\{ id: pending\.id, mode \}\)/)
   assert.match(client, /MEDIA_MODES\.filter\(\(mode\) => mode !== 'ask'\)/)
   assert.match(client, /choose\('cancel'\)/)
   assert.match(client, /clearTimeout\(timer\)/)
-  assert.ok(client.includes("const MEDIA_SLOT = 'conversation.composer.dock'"))
+  assert.ok(client.includes("const MEDIA_SLOT = 'shell.overlay'"))
   assert.match(client, /ctx\.slots\.register\(\{ name: MEDIA_SLOT, id: 'zcode-start-plan-media-pending'/)
 })
 

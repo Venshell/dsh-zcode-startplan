@@ -953,7 +953,7 @@ test('DistributionKeysSection: 现代 API key 管理形态（卡片 + 用量条 
  * 已声明的（0.2.2 实测：`main` 是 keyed 中央面板；`sidebar.panellist` 是
  * sidebar.panel.icon 工厂声明的 list）。
  */
-const DECLARED_SHELL_SLOTS = new Set(['main', 'sidebar.panellist'])
+const DECLARED_SHELL_SLOTS = new Set(['main', 'sidebar.panellist', 'shell.overlay'])
 /* zcode-startplan-sidebar:end */
 
 const DECLARED_COMPOSER_SLOTS = new Set([

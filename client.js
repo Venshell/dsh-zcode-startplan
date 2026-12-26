@@ -53,8 +53,6 @@ window.__ModuleLoader__.load({
      * model-selection 包 `renderSlot()` 调用，**没有任何包声明它** ——
      * 向未声明的槽注册会让整个 client bundle 的 `apply` 抛错，连带把配置页带走。
      */
-    // 请求进行时宿主可能隐藏 input.right，询问必须留在输入卡片下方。
-    const MEDIA_SLOT = 'conversation.composer.dock'
     const ROUTE_SLOT = 'conversation.input.right'
     /**
      * 本插件拥有的 provider id 前缀。账号栏位是 `<provider>-acct-<账号id>`，
@@ -64,6 +62,8 @@ window.__ModuleLoader__.load({
     /** 轮询间隔：路由是进程内状态，没有推送通道（对齐 workbuddy 的 60s 节奏，路由变化快所以更密）。 */
     const ROUTING_POLL_MS = 2000
     const MEDIA_MODES = ['original', 'official', 'lossless', 'lossy', 'ask']
+    // 首条消息、活动状态和会话切换都会影响输入栏挂载。由桌面外壳独立承载待选请求。
+    const MEDIA_SLOT = 'shell.overlay'
     const MEDIA_MODE_KEYS = {
       original: 'mediaOriginal', official: 'mediaOfficial', lossless: 'mediaLossless', lossy: 'mediaLossy', ask: 'mediaAsk',
     }
@@ -100,7 +100,7 @@ window.__ModuleLoader__.load({
 
     const MEDIA_CSS = `
       .zsp-btn{font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);background:transparent;padding:3px 10px;font-size:12px;line-height:18px;flex:none}
-      .zsp-media-prompt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);font-size:12px}
+      .zsp-media-prompt{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:1000;pointer-events:auto;box-sizing:border-box;width:max-content;max-width:calc(100vw - 24px);max-height:80vh;overflow:auto;background:var(--dsw-alias-bg-layer-2,Canvas);box-shadow:0 8px 24px rgb(0 0 0 / 18%);display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);color:var(--dsw-alias-label-primary);font-size:12px}
     `
     const CSS = `
       ${MEDIA_CSS}
@@ -2484,7 +2484,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 全局 composer 提示：pending 是会话级请求，用户选择只提交本次 mode。 */
+    /** 全局浮层提示：pending 是会话级请求，用户选择只提交本次 mode。 */
     function MediaPendingPrompt() {
       const [pending, setPending] = useState(null)
       const [busy, setBusy] = useState(false)
@@ -2535,7 +2535,7 @@ window.__ModuleLoader__.load({
         } finally { setBusy(false) }
       }, [pending, busy])
       if (!pending && !error) return null
-      return h('div', { className: 'zsp-media-prompt', role: 'status' },
+      return h('div', { className: 'zsp-media-prompt', role: 'dialog', 'aria-label': mediaLabel('mediaMode') },
         h('style', null, MEDIA_CSS),
         pending ? h('span', null, mediaLabel('mediaPendingSummary').replace('{count}', String(pending.count ?? 0)).replace('{bytes}', String(pending.bytes ?? 0))) : null,
         pending ? MEDIA_MODES.filter((mode) => mode !== 'ask').map((mode) => h('button', {
@@ -2729,6 +2729,11 @@ window.__ModuleLoader__.load({
         /* zcode-startplan-sidebar:begin —— 左侧栏入口：全局面板 + 左侧栏图标，见 mountSidebarEntry。 */
         guardContribution('sidebar entry', () => mountSidebarEntry(ctx))
         /* zcode-startplan-sidebar:end */
+        guardContribution('media pending prompt', () =>
+          ctx.slots.inject(MEDIA_SLOT, () =>
+            ctx.slots.register({ name: MEDIA_SLOT, id: 'zcode-start-plan-media-pending', order: 30 }, MediaPendingPrompt) ?? NOOP_DISPOSER,
+          ),
+        )
         /**
          * 模型栏旁的「当前使用账号」（1.0.0）。
          *
@@ -2790,13 +2795,6 @@ window.__ModuleLoader__.load({
             ),
           )
         })
-        guardContribution('media pending prompt', () =>
-          ctx.slots.inject(MEDIA_SLOT, () =>
-            guardContribution('media pending prompt', () =>
-              ctx.slots.register({ name: MEDIA_SLOT, id: 'zcode-start-plan-media-pending', order: 30 }, MediaPendingPrompt) ?? NOOP_DISPOSER,
-            ),
-          ),
-        )
       },
     }
   },
