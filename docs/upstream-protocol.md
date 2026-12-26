@@ -186,6 +186,12 @@ body 可能与插件发出的不同——此时插件侧所有日志都正常，
 
 ## 图片与模型能力
 
+### 图片编码边界
+
+`lib/media-codec.js` 导出 `createMediaCodec()`，接收 Anthropic `{type:'base64', media_type, data}`，并以 `lossless`、`lossy` 或 `official` 编码。无损模式输出 PNG，保持像素尺寸与透明度；输入格式相同且 PNG 不更小时返回原对象。有损模式做适度缩放并编码 WebP。官方模式限制最长边 2000 像素、输出不超过 3.75 MiB，无法满足时抛 `MEDIA_OFFICIAL_LIMIT`，不会假报成功。
+
+输入上限为 48 MiB、解码上限为 4000 万像素；超大像素无损模式原样返回，其它模式拒绝。动画（多帧）明确拒绝，避免静默丢帧。成功结果使用最多 32 条且总计 16 MiB 的 LRU 缓存，队列最多等待 32 项，并对相同内容和模式的并发请求去重；编码并发默认 2。无损模式在 Sharp 缺失时原样回退并发出 `MEDIA_CODEC_FALLBACK` warning；有损和官方模式报 `MEDIA_CODEC_UNAVAILABLE`。当前转换不保留 EXIF、ICC 等元数据；有损 WebP 不保证无损透明边缘，调用方需按模式选择。取消信号在排队前和编码开始前检查，Sharp 正在执行时不能中断其原生操作。
+
 | 现象 | 后果 | 处理 |
 |---|---|---|
 | DSH 的 image 块是**持久引用**（`{type:'image', attachment:ref}`），不是 base64 | 只认内联 base64 会把图片**静默丢弃** | 组 body 前经附件服务 `readImageRequest` 解析成字节再编码（`ctx.get('attachments')` 探测，刻意不进 inject —— inject 是硬依赖，服务缺席会挂起整个插件） |
