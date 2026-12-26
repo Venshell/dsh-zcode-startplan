@@ -11,6 +11,7 @@
  */
 
 import test from 'node:test'
+import { buildUpstreamBody } from '../lib/anthropic-body.js'
 import assert from 'node:assert/strict'
 
 import { toGenerateOptions, resolveEndpointToken, startLocalEndpoint } from '../lib/local-endpoint.js'
@@ -142,4 +143,15 @@ test('toGenerateOptions: effort 不影响其余字段的映射（system / messag
   assert.equal(options.tools.length, 1)
   assert.equal(options.tools[0].name, 'read')
   assert.deepEqual(options.messages, [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }])
+})
+
+test('本地端点混合图片经最终请求体转换保留顺序和 source', () => {
+  const content = [
+    { type: 'text', text: '看图' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    { type: 'image', source: { type: 'url', url: 'https://example.org/image.png' } },
+  ]
+  const options = toGenerateOptions({ model: 'GLM-5.4', messages: [{ role: 'user', content }] })
+  const body = buildUpstreamBody({ options, supportsImages: true })
+  assert.deepEqual(body.messages.at(-1).content.slice(-3), content)
 })

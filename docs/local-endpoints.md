@@ -114,3 +114,5 @@ openaiGateway: { enabled: true, port: 17900 }
 `message_delta` 后 EOF 仍视为截断。本地 Anthropic 端点非流式返回 502，
 流式发送一帧错误；完整 message 在流式出口展开为标准 SSE 事件。
 流式转发逐帧等待写入，终止观察不缓存正文和工具参数。
+
+本地 Anthropic 入口按顺序保留用户消息中的文本、base64 图片和 URL 图片，URL 由上游处理。
