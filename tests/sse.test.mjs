@@ -19,8 +19,7 @@ test('无分隔 SSE 超限取消读取并返回结构化错误', async () => {
     start(controller) { controller.enqueue(new TextEncoder().encode('data: ' + 'x'.repeat(30))) },
     cancel() { cancelled = true },
   })
-  const head = await readContentHead(body, { maxResponseBytes: 16 })
-  assert.equal(head.timeoutError.code, 'ZCODE_RESPONSE_TOO_LARGE')
+  await assert.rejects(readContentHead(body, { maxResponseBytes: 16 }), { code: 'ZCODE_RESPONSE_TOO_LARGE' })
   assert.equal(cancelled, true)
 })
 
@@ -36,10 +35,9 @@ test('JSON 按字节限制并取消，等于边界允许多字节分片', async 
   const ok = await readContentHead(makeBody(), { contentType: 'application/json', maxResponseBytes: bytes.length })
   assert.equal(ok.head[0].data.content[0].text, '你好')
   let cancelled = false
-  const failed = await readContentHead(makeBody(() => { cancelled = true }), {
+  await assert.rejects(readContentHead(makeBody(() => { cancelled = true }), {
     contentType: 'application/json', maxResponseBytes: bytes.length - 1,
-  })
-  assert.equal(failed.timeoutError.code, 'ZCODE_RESPONSE_TOO_LARGE')
+  }), { code: 'ZCODE_RESPONSE_TOO_LARGE' })
   assert.equal(cancelled, true)
 })
 
