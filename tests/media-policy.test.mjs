@@ -32,7 +32,7 @@ test('两个 HTTP 入口与宿主附件经同一个默认无损策略，不改�
   }
 })
 
-test('每次询问只处理新增图，工具续轮复用单次选择，HTTP 要求显式选择', async () => {
+test('每次询问只处理新增图，工具续轮复用单次选择，API 自动采用官方策略', async () => {
   const prompts = createMediaPrompts()
   const policy = createMediaPolicy({ prompts, getMode: () => 'ask' })
   const body = { messages: [message()] }
@@ -46,10 +46,14 @@ test('每次询问只处理新增图，工具续轮复用单次选择，HTTP 要
   await policy(next, req)
   assert.equal(next.messages[0].content[0].source.media_type, 'image/webp')
   assert.equal(prompts.pending(), null)
-  await assert.rejects(policy(body, { ...req, mediaHttp: true }), { code: 'MEDIA_CHOICE_REQUIRED' })
-  const raw = { messages: [message()] }
-  await policy(raw, { ...req, mediaHttp: true, mediaModeOverride: 'original' })
-  assert.deepEqual(raw.messages[0], message())
+  const modes = []
+  const apiPolicy = createMediaPolicy({ prompts, getMode: () => 'ask', encode: async (source, mode) => {
+    modes.push(mode)
+    return source
+  } })
+  await apiPolicy({ messages: [message()] }, { ...req, mediaHttp: true })
+  assert.deepEqual(modes, ['official'])
+  assert.equal(prompts.pending(), null)
   await policy({ messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }] }, req)
 })
 

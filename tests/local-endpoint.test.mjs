@@ -63,7 +63,7 @@ test('HTTP 端点校验 head 与 decoder 的终止状态', async () => {
   }
 })
 
-test('HTTP 调用传媒体覆盖标记；仅 expose 错误保真返回', async () => {
+test('HTTP 调用只标记无交互入口；仅 expose 错误保真返回', async () => {
   let received
   const endpoint = await startLocalEndpoint({
     port: 0, token: 'test-token', models: async () => [],
@@ -72,9 +72,8 @@ test('HTTP 调用传媒体覆盖标记；仅 expose 错误保真返回', async (
   try {
     const response = await fetch(`${endpoint.baseUrl}/v1/messages`, {
       method: 'POST', headers: { 'x-api-key': 'test-token', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'test', media_mode: 'ask', messages: [{ role: 'user', content: 'hi' }] }),
+      body: JSON.stringify({ model: 'test', messages: [{ role: 'user', content: 'hi' }] }),
     })
-    assert.equal(received.mediaModeOverride, 'ask')
     assert.equal(received.mediaHttp, true)
     assert.equal(response.status, 422)
     assert.deepEqual((await response.json()).error, { type: 'MEDIA_NEEDS_CHOICE', message: '明确失败' })
