@@ -13,6 +13,58 @@ const streamOf = (chunks) =>
 
 const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
+test('无分隔 SSE 超限取消读取并返回结构化错误', async () => {
+  let cancelled = false
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('data: ' + 'x'.repeat(30))) },
+    cancel() { cancelled = true },
+  })
+  const head = await readContentHead(body, { maxResponseBytes: 16 })
+  assert.equal(head.timeoutError.code, 'ZCODE_RESPONSE_TOO_LARGE')
+  assert.equal(cancelled, true)
+})
+
+test('JSON 按字节限制并取消，等于边界允许多字节分片', async () => {
+  const bytes = new TextEncoder().encode('{"content":[{"type":"text","text":"你好"}]}')
+  const makeBody = (cancel) => new ReadableStream({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+      if (!cancel) controller.close()
+    },
+    cancel() { if (cancel) cancel() },
+  })
+  const ok = await readContentHead(makeBody(), { contentType: 'application/json', maxResponseBytes: bytes.length })
+  assert.equal(ok.head[0].data.content[0].text, '你好')
+  let cancelled = false
+  const failed = await readContentHead(makeBody(() => { cancelled = true }), {
+    contentType: 'application/json', maxResponseBytes: bytes.length - 1,
+  })
+  assert.equal(failed.timeoutError.code, 'ZCODE_RESPONSE_TOO_LARGE')
+  assert.equal(cancelled, true)
+})
+
+test('SSE 首部与后续读取共享总字节预算', async () => {
+  const first = sse('content_block_delta', { type: 'content_block_delta', delta: { type: 'text_delta', text: '你好' } })
+  const tail = sse('message_stop', { type: 'message_stop' })
+  const encoder = new TextEncoder()
+  let cancelled = false
+  const body = new ReadableStream({
+    start(controller) {
+      for (const byte of encoder.encode(first)) controller.enqueue(Uint8Array.of(byte))
+      controller.enqueue(encoder.encode(tail))
+    },
+    cancel() { cancelled = true },
+  })
+  const head = await readContentHead(body, { maxResponseBytes: encoder.encode(first + tail).length - 1 })
+  assert.equal(head.head[0].data.delta.text, '你好')
+  await assert.rejects(head.decoder.read(), { code: 'ZCODE_RESPONSE_TOO_LARGE' })
+  assert.equal(cancelled, true)
+  const boundary = makeSseDecoder(streamOf([first, tail]), { maxResponseBytes: encoder.encode(first + tail).length })
+  assert.equal((await boundary.read()).done, false)
+  assert.equal((await boundary.read()).done, false)
+  assert.equal((await boundary.read()).done, true)
+})
+
 test('parseSseEvent: 多行 data 拼接、注释与 [DONE] 处理', () => {
   assert.deepEqual(parseSseEvent('data: {"a":1}').data, { a: 1 })
   assert.equal(parseSseEvent('data: [DONE]').data, '[DONE]')
