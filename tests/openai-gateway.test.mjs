@@ -668,3 +668,24 @@ test('完整 message 内联工具与分片工具在两个出口均只输出一�
     }
   }
 })
+
+test('流式多块保持顺序，非流式单独累加正文、思考和工具参数', async () => {
+  const chunks = [
+    { type: 'text-delta', text: 'a' }, { type: 'reasoning-delta', text: 'r' },
+    { type: 'text-delta', text: 'b' }, { type: 'reasoning-delta', text: 's' },
+    { type: 'tool-call-delta', index: 2, name: 'f', id: 'id', argumentsDelta: '{' },
+    { type: 'tool-call-delta', index: 2, name: '', argumentsDelta: '}' },
+    { type: 'block-end', index: 2, block: { type: 'tool-call', arguments: '{}' } },
+    { type: 'finish', reason: { kind: 'tool-calls' } },
+  ]
+  const frames = parseSse(await drain(toOpenAiSse(chunks, 'id', 'model')))
+  assert.deepEqual(frames.slice(0, 4).map(f => f.choices[0].delta), [
+    { content: 'a' }, { reasoning_content: 'r' }, { content: 'b' }, { reasoning_content: 's' },
+  ])
+  const calls = frames.flatMap(f => f.choices[0]?.delta.tool_calls ?? [])
+  assert.deepEqual(calls.map(call => call.function.arguments), ['{', '}'])
+  const { message } = (await collectChatCompletion(chunks, 'id', 'model')).choices[0]
+  assert.equal(message.content, 'ab')
+  assert.equal(message.reasoning_content, 'rs')
+  assert.deepEqual(message.tool_calls[0].function, { name: 'f', arguments: '{}' })
+})
