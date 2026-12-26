@@ -3,6 +3,12 @@
 本文件记录**每次修复背后的宿主契约**。只看 diff 看不出「为什么不能改回去」，
 所以把约束与症状一起写下来。
 
+## 未发布
+
+### 基准与语法检查
+
+修复基准脚本异常退出时的 SQLite 关闭和临时目录清理。语法检查覆盖 Git 跟踪的全部 JS/MJS 文件。
+
 ## 1.0.14 — 修复 API 路径图片输入被静默降级为占位文本
 
 `lib/anthropic-body.js` 的 `resolveImages()` 传给宿主 `attachments.readImageRequest(ref, target)` 的 target 用了错误字段名 `maxBytes`，而宿主 `ImageRequestTarget` 契约要求 `maxImageBytes` + `imageTargetBytes`；宿主抛 `INVALID_ATTACHMENT_REF` 被空 catch 吞掉，API 路径下每张图片都静默降级为占位文本。同一错误还有第二处：`lib/adapter.js` 的 `imageRequestTarget` 默认实现（CUA 截图链路直调）。两处均已修正（#30，感谢 346865538 的报告与修复 PR #31）。契约测试此前手写的宿主基类副本同样写错字段名，测试恒绿守不住线上契约，现已修正副本并补严格校验与真实宿主 `validateTarget` 回归用例；守卫只在未装宿主时 skip，宿主形状变更会响亮失败。测试 348/348 通过。

@@ -8,14 +8,14 @@
  * 用法：node scripts/bench-toks.mjs [运行次数，默认 2]
  */
 
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { SqliteStore, AccountPool } from '../lib/pool.js'
 import { ZcodePlanClient } from '../lib/plan-client.js'
 
 const srcDir = join(homedir(), '.dsh', 'zcode-start-plan')
-const tmpDir = join(process.cwd(), '.bench-tmp')
+const tmpDir = mkdtempSync(join(tmpdir(), 'zcode-bench-'))
 
 /** 上游事件扫描：抽取 usage 与文本增量。 */
 function scanEvent(ev, acc) {
@@ -86,15 +86,14 @@ const plan = [
   { model: 'GLM-5.3', times: 1 },
 ]
 
-mkdirSync(tmpDir, { recursive: true })
+let store
 try {
   for (const f of ['accounts.db', 'accounts.db-wal', 'accounts.db-shm']) {
     const src = join(srcDir, f)
     if (existsSync(src)) copyFileSync(src, join(tmpDir, f))
   }
-  const store = await new SqliteStore(join(tmpDir, 'accounts.db'))
-  try {
-    const pool = new AccountPool({ store, log: () => {} })
+  store = await new SqliteStore(join(tmpDir, 'accounts.db'))
+  const pool = new AccountPool({ store, log: () => {} })
   pool.sweepExpired()
   const accounts = pool.list()
   console.log(`账号池：${accounts.length} 个（启用 ${accounts.filter((e) => e.enabled).length} 个）：${accounts.map((e) => e.nickname).join(' / ')}`)

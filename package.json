@@ -49,7 +49,7 @@
     "zcode-start-plan": "bin/cli.mjs"
   },
   "scripts": {
-    "check": "node --check index.js && node --check bin/cli.mjs",
+    "check": "node scripts/check-syntax.mjs",
     "test": "node scripts/run-tests.mjs",
     "smoke": "node scripts/smoke-install.mjs",
     "verify:compat": "node scripts/verify_compat.mjs",
