@@ -83,3 +83,22 @@ test('协议入口拒绝缺失字段的图片，不默认补成 PNG 或静默丢
   }
   assert.throws(() => fromOpenAI(body({ type: 'image_url' })), { code: 'INVALID_IMAGE_DATA' })
 })
+
+test('DSH 图片后追加五条用户角色提醒仍只询问一次，工具续轮复用选择', async () => {
+  const prompts = createMediaPrompts()
+  const policy = createMediaPolicy({ prompts, getMode: () => 'ask' })
+  const reminder = () => ({ role: 'user', content: [{ type: 'text', text: '<system-reminder>context</system-reminder>' }] })
+  const turn = () => [message(), { role: 'assistant', content: [] }, message(), ...Array.from({ length: 5 }, reminder)]
+  const body = { messages: turn() }
+  const pending = policy(body, req)
+  assert.equal(prompts.pending()?.count, 1)
+  prompts.choose(prompts.pending().id, 'lossy')
+  await pending
+  assert.equal(body.messages[0].content[0].source.media_type, 'image/png')
+  assert.equal(body.messages[2].content[0].source.media_type, 'image/webp')
+  const next = { messages: [...turn(), { role: 'assistant', content: [] },
+    { role: 'user', content: [{ type: 'tool_result' }] }, reminder()] }
+  await policy(next, req)
+  assert.equal(prompts.pending(), null)
+  assert.equal(next.messages[2].content[0].source.media_type, 'image/webp')
+})
