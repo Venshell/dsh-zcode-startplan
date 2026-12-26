@@ -1,4 +1,14 @@
 import test from 'node:test'
+test('设备会话在运行期稳定且设备之间隔离', () => {
+  const session = (device_mid) => buildZcodeHeaders({ device_mid })['X-Session-Id']
+  const first = session('device-a')
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  for (let index = 0; index < 1000; index++) session('device-' + index)
+  assert.equal(session('device-a'), first)
+  assert.notEqual(session('device-b'), first)
+  assert.notEqual(buildZcodeHeaders({ device_mid: 'device-a' })['X-Request-Id'],
+    buildZcodeHeaders({ device_mid: 'device-a' })['X-Request-Id'])
+})
 import assert from 'node:assert/strict'
 
 import { buildZcodeHeaders, compareZcodeAppVersion, modelMinAppVersion, nextUtc8DayStartMs, resetGatedMinAppVersion, toEpochMs, zcodeVersionGatedAppVersion, ZCODE_VERSION_GATED_MIN_APP_VERSION, ZCODE_FALLBACK_MODELS } from '../lib/upstream.js'
