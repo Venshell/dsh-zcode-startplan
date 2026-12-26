@@ -71,3 +71,11 @@ test('原样模式仍拒绝非法 MIME、padding 与伪装成 URL 的 data', asy
     await assert.rejects(policy({ messages: [{ role: 'user', content: [{ type: 'image', source }] }] }, req), { code: 'INVALID_IMAGE_DATA' })
   }
 })
+
+test('协议入口拒绝缺失字段的图片，不默认补成 PNG 或静默丢图', () => {
+  const body = block => ({ messages: [{ role: 'user', content: [block] }] })
+  for (const source of [undefined, { type: 'base64', data: 'AAAA' }, { type: 'url' }]) {
+    assert.throws(() => fromAnthropic(body({ type: 'image', source })), { code: 'INVALID_IMAGE_DATA' })
+  }
+  assert.throws(() => fromOpenAI(body({ type: 'image_url' })), { code: 'INVALID_IMAGE_DATA' })
+})
