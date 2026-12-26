@@ -633,3 +633,11 @@ test('HTTP: 截断的上游 SSE 不产生成功结束或用量', async () => {
     await gateway.close()
   }
 })
+
+test('工具回执只消费此前未配对的调用，排除提前和重复回执', () => {
+  const reply = content => ({ role: 'tool', tool_call_id: 'a', content })
+  const call = { role: 'assistant', tool_calls: [{ id: 'a', function: { name: 'read', arguments: '{}' } }] }
+  const { messages } = toGenerateOptions({ messages: [reply('提前'), call, reply('正常'), reply('重复'), call, reply('复用')] })
+  const results = messages.flatMap(m => m.content).filter(b => b.type === 'tool-result')
+  assert.deepEqual(results.map(b => b.content[0].text), ['正常', '复用'])
+})

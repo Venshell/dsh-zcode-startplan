@@ -54,7 +54,7 @@ openaiGateway: { enabled: true, port: 17900 }
 |---|---|---|
 | `typeof x === 'string'` vs `!== undefined` | 真实 SSE 里 `content` 与 `reasoning_content` **另一侧恒为 null** ⇒ `.length` 在 null 上崩，首帧就炸 | 一律 `typeof` 判断 |
 | 孤儿 `tool` 消息 | 上游 400，而坏历史**每轮原样重放** ⇒ 会话永久报废 | 发请求前剔除配对已坏的结果 |
-| 同 id 既有好调用又有坏调用 | 只看 dropped 会删掉好调用的回执 ⇒ 留下孤儿 tool-call，上游照样 400 | 剔除条件 `dropped && !kept`（预扫与主转换**共用同一份判据**） |
+| 同 id 既有好调用又有坏调用 | 只看 dropped 会删掉好调用的回执 ⇒ 留下孤儿 tool-call，上游照样 400 | 每个有效调用登记一次，回执按顺序消费 |
 | 分片带空 `function.name` | 清空已解析的工具名 → `unknown tool ""` | 只接受非空覆盖 |
 | 空 assistant（调用被剔光） | 变 wire 上的**空开头发言** ⇒ 上游 `model_param_invalid` | 整条剔除；**正文非空的保留**（那是用户真看到的内容） |
 | 上游 `{status:200}` 表业务失败 | 「额度用尽」被客户端读成**成功** | 状态码门禁 400–599 |
@@ -103,7 +103,7 @@ openaiGateway: { enabled: true, port: 17900 }
 
 ## OpenAI 工具历史配对
 
-转换前扫描历史中的可用工具调用。缺少对应调用的工具结果会被剔除。
+按历史顺序登记有效调用。提前、重复或缺少对应调用的回执会被剔除。
 同一 id 同时出现有效和无效调用时，保留有效调用及其结果。缺失结果 id
 仍按请求格式错误处理。
 
