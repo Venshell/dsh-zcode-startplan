@@ -124,6 +124,16 @@ test('finish 之前必定先发 usage（DSH 协议顺序）', () => {
   assert.deepEqual(out.map((chunk) => chunk.type), ['usage', 'finish'])
 })
 
+test('严格收尾要求 message_stop，完整消息可直接翻译', () => {
+  const truncated = new AnthropicStreamTranslator()
+  truncated.push({ data: { type: 'message_delta', delta: { stop_reason: 'end_turn' } } })
+  assert.equal(truncated.finish({ requireMessageStop: true })[0].reason.kind, 'error')
+  const complete = new AnthropicStreamTranslator()
+  const chunks = complete.push({ data: { type: 'message', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' } })
+  assert.equal(chunks.find((chunk) => chunk.type === 'text-delta').text, 'ok')
+  assert.equal(complete.finish({ requireMessageStop: true }).at(-1).reason.kind, 'stop')
+})
+
 test('mapStopReason / mapErrorCode', () => {
   /** mapStopReason 返回 FinishReasonMap 形态的 reason 对象。 */
   assert.deepEqual(mapStopReason('max_tokens'), { kind: 'max-tokens' })

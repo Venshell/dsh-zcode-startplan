@@ -574,3 +574,32 @@ test('HTTP: 上游 SSE 翻译成 chat.completion', async () => {
     await gateway.close()
   }
 })
+
+test('HTTP: 截断的上游 SSE 不产生成功结束或用量', async () => {
+  const { startOpenAiGateway } = await import('../lib/openai-gateway.js')
+  const key = `sk-${'ab'.repeat(24)}`
+  const gateway = await startOpenAiGateway({
+    port: 0,
+    models: async () => [{ id: 'GLM-5.3-Flash' }],
+    planClient: { call: async () => ({ head: [
+      { data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'partial' } } },
+      { data: { type: 'message_delta', delta: { stop_reason: 'end_turn' } } },
+    ] }) },
+    findDistributionKey: () => ({ token: key, enabled: true, usage: {} }),
+  })
+  try {
+    for (const stream of [false, true]) {
+      const response = await fetch(`${gateway.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'GLM-5.3-Flash', messages: [{ role: 'user', content: 'hi' }], stream }),
+      })
+      const body = await response.text()
+      assert.equal(response.status, stream ? 200 : 502)
+      assert.match(body, /ended before message_stop/)
+      assert.doesNotMatch(body, /\[DONE\]|"usage"|"finish_reason":"stop"/)
+    }
+  } finally {
+    await gateway.close()
+  }
+})

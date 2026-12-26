@@ -81,3 +81,9 @@ openaiGateway: { enabled: true, port: 17900 }
 `result.decoder.read is not a function`，被 catch 兜住后只发一帧 error chunk ——
 表现为「流式回答只有一个 reasoning 帧就断了」。
 `tests/openai-gateway.test.mjs` 用**真实 decoder 形状**驱动整条 HTTP 路径防回归。
+
+## OpenAI 上游流结束校验
+
+网关要求 Anthropic SSE 收到 `message_stop` 才能成功收尾。提前 EOF 即使已有
+`message_delta` 也按上游错误处理，非流式返回 502，流式发送错误帧且不发送成功用量或
+`[DONE]`。完整的非流式 message 对象仍可直接翻译。
