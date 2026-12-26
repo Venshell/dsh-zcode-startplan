@@ -641,3 +641,30 @@ test('工具回执只消费此前未配对的调用，排除提前和重复回�
   const results = messages.flatMap(m => m.content).filter(b => b.type === 'tool-result')
   assert.deepEqual(results.map(b => b.content[0].text), ['正常', '复用'])
 })
+
+test('完整 message 内联工具与分片工具在两个出口均只输出一次', async () => {
+  const { AnthropicStreamTranslator } = await import('../lib/stream-translator.js')
+  for (const input of [{ x: 1 }, {}]) {
+    const block = { type: 'tool_use', id: 'a', name: 'f', input }
+    for (const events of [
+      [{ type: 'message', content: [block], stop_reason: 'tool_use' }],
+      [
+        { type: 'content_block_start', index: 0, content_block: block },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+        { type: 'message_stop' },
+      ],
+    ]) {
+      const translator = new AnthropicStreamTranslator()
+      const chunks = events.flatMap(data => translator.push({ data })).concat(translator.finish())
+      const result = await collectChatCompletion(chunks, 'id', 'model')
+      const frames = parseSse(await drain(toOpenAiSse(chunks, 'id', 'model')))
+      for (const calls of [result.choices[0].message.tool_calls, frames.flatMap(f => f.choices[0]?.delta.tool_calls ?? [])]) {
+        assert.equal(calls?.length, 1)
+        assert.equal(calls[0].id, 'a')
+        assert.deepEqual(calls[0].function, { name: 'f', arguments: JSON.stringify(input) })
+      }
+    }
+  }
+})
