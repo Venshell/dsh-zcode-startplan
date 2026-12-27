@@ -17,9 +17,13 @@ ctx.tools                   → 抛错 "cannot get property "tools" without inje
 不需要执行模块），但**工具与模型全都没有**；宿主只往 stderr 打一条 warning，
 打包态下 stderr 被丢弃 —— 所以什么都看不到。
 
-⇒ 本插件 `inject = ['llm', 'tools', 'timer']`（三个硬依赖，一个都不多）；
+⇒ 本插件 `inject = ['llm', 'tools']`（两个硬依赖，一个都不多）；
 `webServer` 走**可选注入**（见下文「账号面板路由」——写进硬 inject 会在
-headless profile 挂起整个 fiber，0.4.4 的教训）。
+headless profile 挂起整个 fiber，0.4.4 的教训）。定时器服务同样走可选注入：
+宿主 0.3 线注册名为 `timer`，0.4.0-rc.1 起（`cordis-plugin-timer@1.4.0`）
+改名为 `std:timer`，硬声明任一名字都会在另一代宿主上把 fiber 挂成
+`pending (waiting for service: …)`、插件完全不激活（#32）；两个名字都
+`ctx.inject` 可选注入、谁先出现用谁，缺席只丢定期清理与自动领取轮询。
 
 ## 宿主对适配器有**三处不带可选调用保护**的直接调用
 

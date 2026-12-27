@@ -39,8 +39,8 @@ export const name = 'zcode-start-plan'
  *
  * - `llm`   注册 provider 适配器（本插件的主用途）
  * - `tools` 注册 `zcode_start_plan_status` 状态工具
- * - `timer` 每小时清理过期的「账号×模型」限流标记
  * - `webServer` 注册账号池管理路由（Web UI 面板的数据通道；**可选增强**）
+ * - 定时器服务每小时清理过期的「账号×模型」限流标记（**可选增强**，见下）
  *
  * 图片输入**不**走 inject：cordis 的 inject 是硬依赖（声明的服务缺席时整个
  * fiber 挂起，插件完全不加载）。附件服务经沙箱 façade 的 `ctx.get('attachments')`
@@ -53,9 +53,17 @@ export const name = 'zcode-start-plan'
  *
  * 正解是 cordis 的**可选注入**：`ctx.inject(['webServer'], (webCtx) => …)`。
  * 服务**出现时**回调才跑、**消失时**回调里登记的 effect 自动撤销，缺服务也不挂 fiber。
- * 故 inject 里只留「缺了整个插件就没意义」的三个服务。
+ *
+ * ⚠ **定时器服务也不能进硬 inject**（#32）：宿主 0.3 线把它注册为 `timer`，
+ * 0.4.0-rc.1 起改名为 `std:timer`（`cordis-plugin-timer@1.4.0`）。硬声明
+ * `timer` 时新宿主上整个 fiber 挂在 `pending (waiting for service: timer)`，
+ * 插件完全不激活；硬声明 `std:timer` 则反过来挂死旧宿主。故两个名字都走
+ * 可选注入（`assemble.js` 里 `ctx.inject(['std:timer'], …)` 与
+ * `ctx.inject(['timer'], …)`，谁先出现用谁），缺席只丢定期清理与自动领取
+ * 轮询，模型接入不受影响。
+ * 故 inject 里只留「缺了整个插件就没意义」的两个服务。
  */
-export const inject = ['llm', 'tools', 'timer']
+export const inject = ['llm', 'tools']
 
 const PROVIDER = 'zcode-start-plan'
 
@@ -364,20 +372,17 @@ export const Config = makeConfigSchema(validateConfig, {
  * 而宿主只把它当一条 warning 打到 stderr（打包态被丢弃），
  * 表现为「插件在列表里、Config 是 schema，但工具和模型全都没有」。
  *
- * 因此：**用到哪个服务就必须在 `inject` 里声明**。本插件用到
- * `llm`（注册适配器）、`tools`（状态工具）、`timer`（定期清理）、
- * `webServer`（账号池管理路由，供插件 Web UI 面板调用）。
- * 后两处都有容错（服务不可用时面板路由跳过 / 图片降级占位文本）。
+ * 因此：**用到哪个服务就必须在 `inject` 里声明**。本插件硬依赖
+ * `llm`（注册适配器）、`tools`（状态工具）；`webServer`（账号池管理路由）
+ * 与定时器服务（`std:timer` / 旧名 `timer`，定期清理）走可选注入，
+ * 服务不可用时只跳过面板路由 / 定期清理，图片降级占位文本。
  * 图片输入的附件服务**刻意不进 inject**（硬依赖会把插件整体挂起），
  * 由 assemble 在建资源时用 `ctx.get('attachments')` 探测。
  *
  * 另外 `ctx.effect` 在沙箱里可用（它不是服务，是 ctx 动词），
  * 而 `ctx.emit` / `ctx.on` / `ctx.setInterval` **不可用** ——
- * 分别改用 `ctx.llm.emitAdaptersUpdated?.()` 与 `ctx.timer.interval`。
- *
- * `webServer`（账号池管理路由）也在 `inject` 里声明了，但注册处做了
- * 容错（`ctx.webServer?.register` 探测 + try/catch 降级）：单测假 ctx、
- * 或未来宿主版本缺该服务时，只跳过面板路由，其余功能不受影响。
+ * 分别改用 `ctx.llm.emitAdaptersUpdated?.()` 与可选注入拿到的
+ * 定时器服务的 `interval`（见文件头 #32 那段）。
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {ReturnType<typeof resolveConfig>} rawConfig

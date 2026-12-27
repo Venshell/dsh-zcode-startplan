@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { AccountPool, SqliteStore } from '../lib/pool.js'
 import { ZcodePlanClient } from '../lib/plan-client.js'
 import { NativeZcodeStartPlanAdapter } from '../lib/adapter.js'
-import { resolveConfig, Config, apply } from '../index.js'
+import { resolveConfig, Config, apply, inject } from '../index.js'
 
 const CREDENTIAL = { zcode_jwt: 'jwt-1', device_mid: 'dev-1', user_id: 'u-1' }
 
@@ -270,12 +270,15 @@ test('apply：等 llm 出现后注册 adapter + 状态工具，dispose 时收尾
    * 宿主的 `ctx` 是**沙箱 facade**：只暴露 `inject` 声明过的服务。
    * 实测（一次性诊断插件）：`Object.keys(ctx)` 仅 `['fiber']`；
    * 碰未声明的服务直接抛 `cannot get property "tools" without inject`。
-   * 因此这里按插件的 `inject` 列表（llm/tools/timer）提供服务，
+   * 因此这里按插件的 `inject` 列表（llm/tools）提供服务，
    * 并**不提供** `emit` / `on` / `setInterval`。
    *
-   * ⚠ `webServer` **不在 facade 上**（它走可选注入 `ctx.inject(['webServer'], …)`）：
-   * 这里提供 `inject` 实现来模拟宿主：服务已就绪则立即回调，并把 webServer
-   * 交进去。0.4.4 的「面板永远 404」正是因为从 facade 上探测 `ctx.webServer`
+   * ⚠ `webServer` 与定时器服务**不在 facade 上**（走可选注入
+   * `ctx.inject(['webServer'], …)` / `ctx.inject(['std:timer'], …)`）：
+   * 这里提供 `inject` 实现来模拟 **0.4.0-rc.1 宿主**：定时器只以新名
+   * `std:timer` 出现，旧名 `timer` 的可选注入永远不回调（#32 回归闸：
+   * 硬声明 `timer` 会让整个 fiber pending、插件不激活）。
+   * 0.4.4 的「面板永远 404」正是因为从 facade 上探测 `ctx.webServer`
    * —— 永远拿不到 —— 而静默跳过注册。
    */
   const ctx = {
@@ -289,31 +292,43 @@ test('apply：等 llm 出现后注册 adapter + 状态工具，dispose 时收尾
       emitAdaptersUpdated() {},
     },
     tools: { register: (tool) => { tools.push(tool); return () => {} } },
-    timer: {
-      interval: (callback, delay) => {
-        intervals.push(delay)
-        return () => {}
-      },
-    },
     /**
-     * 可选注入：宿主只把 `{ webServer }` 这一小份 service 交给回调。
-     * 回调里用的 `webCtx.effect` 由宿主托管，这里同样交给 disposers 收集。
+     * 可选注入：宿主只把声明的那一份 service 交给回调。
+     * 回调里用的 `effect` 由宿主托管，这里同样交给 disposers 收集。
+     * 模拟 0.4.0-rc.1：只有 `std:timer`，旧名 `timer` 永不回调。
      */
     inject(services, callback) {
-      assert.deepEqual(services, ['webServer'])
-      callback({
-        webServer: {
-          register: (route) => {
-            routes.push(route)
-            return () => {}
+      assert.equal(services.length, 1)
+      const [service] = services
+      const effect = (fn) => {
+        const disposer = fn()
+        if (typeof disposer === 'function') disposers.push(disposer)
+        return disposer
+      }
+      if (service === 'webServer') {
+        callback({
+          webServer: {
+            register: (route) => {
+              routes.push(route)
+              return () => {}
+            },
           },
-        },
-        effect(fn) {
-          const disposer = fn()
-          if (typeof disposer === 'function') disposers.push(disposer)
-          return disposer
-        },
-      })
+          effect,
+        })
+      } else if (service === 'std:timer') {
+        callback({
+          'std:timer': {
+            interval: (callbackFn, delay) => {
+              intervals.push(delay)
+              return () => {}
+            },
+          },
+          effect,
+        })
+      } else {
+        assert.equal(service, 'timer', `意外的可选注入服务：${service}`)
+        /** 旧名在新宿主上不存在：回调永不触发，fiber 保持 pending。 */
+      }
       return () => {}
     },
     effect(fn) {
@@ -326,6 +341,9 @@ test('apply：等 llm 出现后注册 adapter + 状态工具，dispose 时收尾
       return disposer
     },
   }
+
+  /** #32：定时器服务两代名字都不能进硬 inject，否则另一代宿主上 fiber pending。 */
+  assert.deepEqual(inject, ['llm', 'tools'])
 
   const pluginCleanup = apply(ctx, { dataDir: dir })
 
@@ -344,7 +362,7 @@ test('apply：等 llm 出现后注册 adapter + 状态工具，dispose 时收尾
    * 所以不能把它做成「开启时才注册」。
    *
    * ⚠ 心跳周期是 **60 秒**，不是 `autoClaim.intervalMs`：旧实现直接把轮询间隔
-   * （默认 30 分钟/6 小时）当定时器周期，而 `ctx.timer.interval` 首轮要等满一个
+   * （默认 30 分钟/6 小时）当定时器周期，而定时器 `interval` 首轮要等满一个
    * 周期才触发 ⇒ 宿主启动后最长 6 小时内一次都不跑（`lastRunAt` 恒 0），
    * 用户看到的就是「自动领取无作用」。现在心跳只负责「到点了吗」的判定，
    * 真正的节流由 `lastRunAt` 与 `intervalMs` 比较完成。
