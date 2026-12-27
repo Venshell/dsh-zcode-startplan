@@ -29,6 +29,18 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const { useCallback, useEffect, useRef, useState } = React
+    /**
+     * 徽标用量弹窗要挂到 `document.body`（composer 卡片带层叠上下文，留在里面会被
+     * 后续渲染的消息层盖住）。同 profile 的 dsh-doubao-dock / dsh-promptslot 都直接
+     * `require('react-dom')`；这里多包一层 try：沙箱没提供该模块时弹窗降级为
+     * 卡片内渲染，功能不断。
+     */
+    let createPortal = null
+    try {
+      createPortal = require('react-dom')?.createPortal ?? null
+    } catch (error) {
+      createPortal = null
+    }
     /** React 18 才有；宿主版本都满足，但缺失时降级成普通 useState 快照。 */
     const useSyncExternalStore = React.useSyncExternalStore
       ?? ((subscribe, getSnapshot) => {
@@ -145,6 +157,19 @@ window.__ModuleLoader__.load({
        */
       .zsp-meter{display:flex;flex-direction:column;gap:4px;min-width:0}
       .zsp-meter-caption{margin:0}
+      /**
+       * 只给用量弹窗的两行说明用（QuotaMeter 传 splitCaption 时才挂这个 class）。
+       * 弹窗宽度 = max-content（按内容一行排完），说明文字能不能排成一行，取决于浏览器
+       * 认为「最小能在哪断」：.zsp-muted 自带的 word-break:break-word 允许在**任意位置**
+       * 硬断字（中文之间、数字之间、「GLM-」「5.4」之间都算），max-content 就按这个很小的
+       * 最小宽度去算，面板被压窄，文字真的折成「GLM-」/「5.4」（1.0.14 实机截图）。
+       * 这里改回 normal：只在自然断点（空格、·、CJK 字间）折行，max-content 自然等于整行宽度。
+       * ⚠ 故意不用 white-space:nowrap：它是「死也不折」，视口比一行还窄时（手机浏览器）
+       * 文字会溢出弹窗（headless 实测 200px 上限下 overflowX=true）。normal 在空间不够时
+       * 会干净地折行而不溢出（实测：两行各 36px 高、无溢出、GLM-5.4 保持完整）。
+       * 设置页卡片是定宽的，长内容在那里折行是合理的 —— 所以不碰共用的 .zsp-meter-caption。
+       */
+      .zsp-meter-caption-split{word-break:normal;min-width:0}
       .zsp-bar[data-pending=true]{background:repeating-linear-gradient(45deg,var(--dsw-alias-bg-layer-2) 0 4px,var(--dsw-alias-border-l1) 4px 8px)}
       .zsp-bar[data-pending=true]>span{background:var(--dsw-alias-state-business-primary);opacity:.45}
       .zsp-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
@@ -365,9 +390,13 @@ window.__ModuleLoader__.load({
      *
      * `remaining`/`total` 缺失时（未生效的只有 `grantUnits`）按满格画：
      * 尚未启用的额度必然是 100% 剩余。
+     *
+     * `splitCaption`（可选，默认 `false`）：把底部那句在「到期」之前拆成两行。
+     * **文案不变**，只改排版 —— 文案的每个片段仍只有这一处定义，设置页与弹窗不会漂移。
+     * 不传 = 设置页账号卡片的原样（一句话）。只有徽标用量弹窗传 `true`（1.0.14 实机反馈）。
      */
     function QuotaMeter(props) {
-      const { remaining, total, planName, pending, effectiveAt, expiresAt } = props
+      const { remaining, total, planName, pending, effectiveAt, expiresAt, splitCaption } = props
       const percent = pending === true
         ? 100
         : typeof total === 'number' && total > 0 && typeof remaining === 'number'
@@ -381,6 +410,22 @@ window.__ModuleLoader__.load({
       const expireLabel = expiresAt
         ? `${formatEffective(expiresAt)} 到期（${formatRemaining(expiresAt)}）`
         : ''
+      /**
+       * 千分位：只格式化**真正的数字**（100000000 → 100,000,000）。
+       * ⚠ 不能写 `Number(x)`：`Number(null) === 0`，未知会被抹成「剩余 0」
+       * （1.0.13 的「未知显示成剩余 0」就是这个形态）。非数字原样输出，与加千分位之前一致。
+       * 固定 `en-US`：逗号分隔不随浏览器语言变（有的语言用点/空格）。
+       */
+      const thousands = (value) => (typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('en-US') : `${value}`)
+      /** 第一行：不含「到期」那句（剩余 + 计划名 / 何时起可用）。 */
+      const head = pending === true
+        ? effectiveLabel
+        : `剩余 ${thousands(remaining)}/${thousands(total)}${planName ? ` · ${planName}` : ''}`
+      /** 两行排版时，到期那句自己占第二行（没有到期信息就只有一行，不留空行）。 */
+      const lines = splitCaption === true
+        ? (expireLabel ? [head, expireLabel] : [head])
+        : [`${head}${expireLabel ? ` · ${expireLabel}` : ''}`]
+      const captionClass = splitCaption === true ? 'zsp-muted zsp-meter-caption zsp-meter-caption-split' : 'zsp-muted zsp-meter-caption'
       return h(
         'div',
         { className: 'zsp-meter' },
@@ -389,13 +434,9 @@ window.__ModuleLoader__.load({
           { className: 'zsp-bar', 'data-pending': pending === true },
           h('span', { style: { width: `${percent}%` } }),
         ),
-        h(
-          'span',
-          { className: 'zsp-muted zsp-meter-caption' },
-          pending === true
-            ? `${effectiveLabel}${expireLabel ? ` · ${expireLabel}` : ''}`
-            : `剩余 ${remaining}/${total}${planName ? ` · ${planName}` : ''}${expireLabel ? ` · ${expireLabel}` : ''}`,
-        ),
+        lines.length === 1
+          ? h('span', { className: captionClass }, lines[0])
+          : lines.map((line, i) => h('span', { className: captionClass, key: i }, line)),
       )
     }
 
@@ -1784,6 +1825,268 @@ window.__ModuleLoader__.load({
      *
      * ⚠ 本组件**不碰**模型座下的任何子座位（那些只被 renderSlot 调用、未声明）。
      */
+    /**
+     * 徽标用量弹窗的定位（1.0.14）：以触发器（徽标）的**竖轴为中心**、弹在**上方**。
+     *
+     * 返回可直接摊进 `style` 的四个值（`position: fixed` 坐标）：
+     * - `left`：面板中线 = 徽标中线；再夹到视口内（左右各留 12px）；
+     - `bottom`：徽标顶再往上 8px —— 用 `bottom` 而不是 `top`，面板高度变了
+     *   （多行说明 / 换号）也不用重算，底边永远贴着徽标；
+     - `arrowLeft`：小箭头的横向位置 = 徽标中线相对面板左缘的距离（被夹取时跟着算）；
+     * - `placement`：`'above'`；上方实在放不下才翻到 `'below'`。
+     *
+     * 纯函数：徽标与面板尺寸都由调用处量好传进来，测试里可以直接喂数。
+     *
+     * ⚠ 宽度不再写死（1.0.14 实机第二次反馈）：面板按内容撑开，真实宽度只有浏览器
+     * 排完版才知道。调用处把**量到的** `panelWidth` 传进来；还没量到（`null` / `undefined`）
+     * 时返回 `null` —— 调用处据此先隐藏面板，量到再定位显示。这样面板不会先按某个
+     * 估值出现、再跳到真实位置（「抖一下」）。窄视口下仍然夹到两侧各留 12px。
+     */
+    function placeUsagePopover(rect, viewport, panelHeight, panelWidth) {
+      const MARGIN = 12
+      const GAP = 8
+      const vw = Math.max(0, viewport?.width ?? 0)
+      const vh = Math.max(0, viewport?.height ?? 0)
+      /** 没量到宽度就不定位（调用处先隐藏，等 ResizeObserver / 下一次 effect 回来）。 */
+      if (typeof panelWidth !== 'number' || !Number.isFinite(panelWidth) || panelWidth <= 0) return null
+      const centerX = rect.left + rect.width / 2
+      const width = Math.min(Math.ceil(panelWidth), Math.max(0, vw - MARGIN * 2))
+      const half = width / 2
+      /** 中线对齐优先；贴边时整体平移，但两侧至少留 MARGIN。 */
+      const left = Math.min(Math.max(centerX - half, MARGIN), Math.max(MARGIN, vw - MARGIN - width))
+      const roomAbove = rect.top - GAP - MARGIN
+      const placement = roomAbove >= panelHeight || roomAbove >= vh - rect.bottom - GAP - MARGIN
+        ? 'above'
+        : 'below'
+      return {
+        width,
+        left,
+        placement,
+        bottom: placement === 'above' ? vh - rect.top + GAP : undefined,
+        top: placement === 'below' ? rect.bottom + GAP : undefined,
+        /** 箭头是 10px 的旋转方块（半宽 5），夹取留 6px 即可不出面板。 */
+        arrowLeft: Math.min(Math.max(centerX - left, 6), width - 6),
+      }
+    }
+
+    /**
+     * 「已用 x%」的百分比文案：≥10% 取整，<10% 保留一位小数（否则 0.4% 会显示成
+     * 「0%」，看着像没用量）；0 就写 0%。非零但不足 0.1% 写「<0.1%」——
+     * `toFixed(1)` 会把它抹成「0.0%」，同样读成没用量。显示用，不参与运算。
+     */
+    function formatUsedPercent(ratio) {
+      /** ⚠ `Number(null) === 0`：不先挡掉 null/undefined，未知会显示成「已用 0%」。 */
+      if (ratio === null || ratio === undefined) return '—'
+      const r = Number(ratio)
+      /** 负数是数据错误（后端已 clamp 到 0–1），当未知处理，别显示成「0%」。 */
+      if (!Number.isFinite(r) || r < 0) return '—'
+      const pct = Math.min(1, r) * 100
+      if (pct === 0) return '0%'
+      /** 先定到一位小数再判档：否则 9.96 会落到「<10」分支显示成 10.0%。 */
+      const tenths = Math.round(pct * 10) / 10
+      if (tenths === 0) return '<0.1%'
+      return tenths < 10 ? `${tenths.toFixed(1)}%` : `${Math.round(tenths)}%`
+    }
+
+    /**
+     * 徽标用量弹窗（1.0.14）。`position: fixed` + Portal 到 `document.body`，
+     * 外观照宿主「上下文使用量」弹窗的皮（同一套 token：菜单面、大圆角、
+     * prominent 阴影、12/20 排版），所以和宿主自带弹窗是同一个控件家族。
+     *
+     * 内容**与设置页账号卡片一模一样**（用户明确要求，1.0.14 实机反馈）：
+     *   ● **htbjs398**  #1 · bigmodel          ← 标题行（`zsp-row` / `zsp-dot` / `zsp-name`）
+     *   ▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░                 ← 进度条（`QuotaMeter`，画的是**剩余**）
+     *   剩余 23778884/100000000 · GLM-5.4 · 12/28 09:00 到期（1 天 13 小时后）
+     *
+     * 怎么保证「一模一样」：**直接复用设置页那几个组件/class**（`QuotaMeter`、
+     * `zsp-row`、`zsp-dot`、`zsp-name`、`zsp-muted`、`channelLabel`），而不是照着抄一份
+     * 样式 —— 抄的那份迟早会漂移。条的颜色、高度、圆角、文案格式全由 `QuotaMeter` 决定。
+     *
+     * ⚠ 光复用 class 不够（1.0.14 实机第二次反馈）：样式表 `CSS` 是设置页 `Panel`
+     * 用 `<style>` 注在**自己那棵树里**的，而本组件经 Portal 挂到 `document.body` ——
+     * 脱离了那棵树，class 还在、规则一条都够不着：绿点 / 进度条 / 加粗昵称全部消失，
+     * 文字退回浏览器默认样式。所以这里**把同一份 `CSS` 原样再注入一次**（同一个常量，
+     * 不是抄的副本）：弹窗里每个 `.zsp-*` 与设置页命中完全相同的规则。
+     * `CSS` 的每条选择器都以 `.zsp-` 开头（`@media` 内亦然），多注入一份不会碰到宿主
+     * 或其它插件的任何元素。
+     *
+     * 面板自身**不再设** `fontSize` / `lineHeight` / `color`：设置页卡片的这三个值来自
+     * `.zsp-panel`（12.5 / 18 / label-primary），这里原样照给 —— 否则昵称会被弹窗的
+     * 灰色盖住、行高也对不上。宽度按内容撑开（`max-content`），说明文字与设置页一样
+     * 一行排完；只在视口放不下时才收窄换行。
+     * 面板位置仍以徽标中轴对称弹在上方（见 `placeUsagePopover`）。
+     *
+     * `usage`（`/routing` 的 `accounts[].usage`）：`{ used, total, remaining, planName, expiresAt }`；
+     * `null` = 未知（企业版 / 还没拉到 / 拉取失败 / 没有额度桶）—— 按 `unknownReason`
+     * 如实写原因，不拿 0 冒充「一点没用」。
+     */
+    function UsagePopover(props) {
+      const { nickname, index, channel, enabled, usage, ratio, unknownReason, busy, onRefresh, style, arrowLeft, label, panelRef } = props
+      /**
+       * 三个数都得是有限数才算「已知」。只校验 `total > 0` 不够：
+       * `QuotaMeter` 的 `remaining/total` 若为 `null`，会被 `Number(null) === 0` 画成
+       * 「剩余 0」—— 一个缺了 `remaining` 的半截载荷会被显示成「额度用光」。
+       */
+      const numeric = (value) => typeof value === 'number' && Number.isFinite(value)
+      const known =
+        usage !== null &&
+        usage !== undefined &&
+        numeric(usage.used) &&
+        numeric(usage.total) &&
+        numeric(usage.remaining) &&
+        usage.total > 0 &&
+        numeric(ratio)
+      /**
+       * 未知的原因要说清。⚠ 只认后端**明确**给出的 `unknownReason`，不从 `quota.source`
+       * 反推：`source` 只表达缓存状态（pending / failed / upstream），`upstream` 仅表示
+       * 「余额拉到了」，企业版与「没有额度桶」的 `source` 完全相同。此前用
+       * `source === 'upstream' && !usage` 反推企业版，把「后端版本不带 usage 字段」
+       * 也误报成企业版（实测：设置页有额度，弹窗却说企业版）。
+       * 企业版一句与设置页 `AccountCard` **同一措辞**。
+       */
+      const UNKNOWN_USAGE_TEXT = {
+        pending: '用量加载中…',
+        failed: '余额接口暂不可用',
+        enterprise: '企业版：服务端不下发用量数字',
+        'no-quota': '该账号名下暂无额度',
+      }
+      const unknownText = UNKNOWN_USAGE_TEXT[unknownReason] ?? '暂未取到用量'
+
+      const panelStyle = {
+        boxSizing: 'border-box',
+        position: 'fixed',
+        zIndex: 1100,
+        /**
+         * 宽度 = 设置页卡片那一行的自然宽度（一行排完，不折行）；视口窄时才收窄。
+         * `max-content` 的最小值是最长的一个**不可断词**，`maxWidth` 兜住极端窄视口。
+         */
+        width: 'max-content',
+        maxWidth: 'min(560px, calc(100vw - 24px))',
+        padding: '12px 12px',
+        border: 0,
+        borderRadius: 'var(--dsw-radius-lg,16px)',
+        background: 'var(--dsw-specific-menu,var(--dsw-alias-bg-layer-2))',
+        backdropFilter: 'var(--dsw-menu-backdrop-filter)',
+        '--dsw-elevation-stroke-color': 'var(--dsw-alias-border-l1)',
+        boxShadow: 'var(--dsw-elevation-prominent)',
+        /** 上下都放不下时（极矮视口）至少不出界。 */
+        maxHeight: 'calc(100vh - 24px)',
+        overflowY: 'auto',
+        /** 与 `.zsp-panel` 同值：设置页卡片的三项排版就是从这里继承的。 */
+        fontSize: '12.5px',
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-primary)',
+        cursor: 'default',
+        ...style,
+      }
+      /** 右上角的图标按钮：与设置页卡片右上角的开关同一位置，不挤内容行。 */
+      const cornerButtonStyle = {
+        position: 'absolute',
+        top: 6,
+        right: 6,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 24,
+        height: 24,
+        padding: 0,
+        border: 0,
+        borderRadius: 8,
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-tertiary)',
+        cursor: busy ? 'default' : 'pointer',
+      }
+      /**
+       * 标题行照设置页卡片的 `.zsp-row`（`gap: 8px`、左对齐）：状态点 + 加粗昵称 +
+       * 灰色「#序号 · 渠道」。右侧留出刷新按钮的位置（它绝对定位在右上角）。
+       */
+      const rowStyle = { paddingRight: 24 }
+      /** 对称小箭头：两条对角线拼成的 ◆ 旋转 45°，只画朝外的一半。 */
+      const arrowStyle = {
+        position: 'absolute',
+        left: arrowLeft,
+        width: 10,
+        height: 10,
+        transform: 'translate(-50%,0) rotate(45deg)',
+        background: 'inherit',
+        ...(style?.bottom !== undefined
+          ? { bottom: -5, boxShadow: '2px 2px 0 0 var(--dsw-elevation-stroke-color,var(--dsw-alias-border-l1))' }
+          : { top: -5, boxShadow: '-2px -2px 0 0 var(--dsw-elevation-stroke-color,var(--dsw-alias-border-l1))' }),
+      }
+      /**
+       * 标题行与进度条之间的间距：与 `AccountCard` 内 `.zsp-row` 到 `QuotaMeter` 的视觉间隔一致。
+       *
+       * 宽度 = 这一整块**内容**的自然宽度（`max-content`）：面板是普通块级容器，子元素
+       * 默认会被拉到面板那么宽，`.zsp-bar{width:100%}` 的 100% 指的正是这个被拉宽后的
+       * 宽度 —— 条因此铺满整个弹窗。收紧成内容宽之后，蓝色进度条只和说明文字一样宽：
+       * 第一行「剩余 x/y · 模型」变短，条就跟着变短（1.0.14 实机反馈：条按弹窗宽度自动缩）。
+       * `maxWidth:100%` 兜住极端窄视口（说明文字被 `maxWidth` 压到折行时）。
+       */
+      const meterWrapStyle = { marginTop: 8, width: 'max-content', maxWidth: '100%' }
+      const unknownStyle = { margin: 0, marginTop: 4 }
+      /**
+       * dialog 的可读名称把已知时的「已用 x%」一并带上：`QuotaMeter` 本身没有
+       * progressbar 语义，这一句是读屏器唯一能拿到已用占比的地方（与徽标圆环同口径）。
+       */
+      const accessibleLabel = known ? `${label ?? '账号用量'}，已用 ${formatUsedPercent(ratio)}` : label ?? '账号用量'
+
+      return h(
+        'div',
+        {
+          role: 'dialog',
+          'aria-label': accessibleLabel,
+          'aria-busy': busy === true,
+          /** 打开时由徽标把焦点移进来，键盘用户不必从文档末尾（Portal 的位置）Tab 回来。 */
+          tabIndex: -1,
+          style: panelStyle,
+          ref: panelRef,
+        },
+        /** 同一份 `CSS`（见组件注释）：Portal 出来的树里没有设置页的 `<style>`。 */
+        h('style', null, CSS),
+        h('div', { style: arrowStyle, 'aria-hidden': 'true' }),
+        /** 标题行：与 `AccountCard` 的标题行同一个结构。 */
+        h(
+          'div',
+          { className: 'zsp-row', style: rowStyle },
+          h('span', { className: 'zsp-dot', 'data-on': enabled === true }),
+          h('span', { className: 'zsp-name' }, nickname ?? '账号'),
+          h(
+            'span',
+            { className: 'zsp-muted' },
+            index === null || index === undefined ? channelLabel(channel) : `#${index} · ${channelLabel(channel)}`,
+          ),
+        ),
+        known
+          ? h(
+              /** `QuotaMeter` 不收 `style`，间距用包裹元素给。 */
+              'div',
+              { style: meterWrapStyle },
+              h(QuotaMeter, {
+                remaining: usage.remaining,
+                total: usage.total,
+                planName: usage.planName,
+                expiresAt: usage.expiresAt,
+                /** 只在弹窗里把说明拆成两行（设置页卡片保持一句话）。 */
+                splitCaption: true,
+              }),
+            )
+          : h('p', { className: 'zsp-muted', style: unknownStyle }, unknownText),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'zsp-usage-refresh',
+            onClick: onRefresh,
+            'aria-label': busy ? '正在刷新用量' : '刷新用量',
+            /** 用 `aria-disabled` 而不是 `disabled`：`disabled` 会让按钮在 busy 时丢焦点。 */
+            'aria-disabled': busy === true,
+            style: cornerButtonStyle,
+          },
+          busy ? '…' : '↻',
+        ),
+      )
+    }
+
     function ModelRouteBadge(props) {
       const { directory } = props || {}
 
@@ -1889,7 +2192,120 @@ window.__ModuleLoader__.load({
         return undefined
       }, [routing?.lastRouted?.at])
 
-      if (!mine) return null
+      /**
+       * 用量弹窗的开合状态（1.0.14）。⚠ 这组 hooks 必须留在 `if (!mine) return null`
+       * **之前**：React 要求每次渲染 hook 数一致，放到早退后面会在「选中 → 取消选中」
+       * 之间多/少调几个 hook，整块 composer 渲染崩掉（0.5.0 的 ClaimSection 踩过）。
+       */
+      const [usageOpen, setUsageOpen] = useState(false)
+      const [popPos, setPopPos] = useState(null)
+      const buttonRef = useRef(null)
+      const panelRef = useRef(null)
+
+      /**
+       * 定位到当前徽标；量得到才写，量不到（测试假 DOM）保持 null 用兜底样式。
+       *
+       * 宽度取面板**真实** `offsetWidth`（按内容撑开，排完版才有）。首帧面板还没挂上 /
+       * 宽度为 0 时 `placeUsagePopover` 返回 null，`popPos` 保持 null → 面板以
+       * `visibility:hidden` 挂着（已参与排版、可被量到），下一次 `place()` 就能拿到宽度。
+       */
+      const place = useCallback(() => {
+        const rect = buttonRef.current?.getBoundingClientRect?.()
+        if (rect === undefined || typeof rect.left !== 'number') return
+        const panelHeight = panelRef.current?.offsetHeight ?? 168
+        const next = placeUsagePopover(
+          { left: rect.left, top: rect.top, width: rect.width, bottom: rect.bottom },
+          { width: window.innerWidth, height: window.innerHeight },
+          panelHeight,
+          panelRef.current?.offsetWidth,
+        )
+        if (next === null) return
+        setPopPos((prev) =>
+          prev !== null &&
+          prev.left === next.left &&
+          prev.width === next.width &&
+          prev.placement === next.placement &&
+          prev.arrowLeft === next.arrowLeft &&
+          prev.top === next.top &&
+          prev.bottom === next.bottom
+            ? prev
+            : next,
+        )
+      }, [])
+
+      /** 打开期间：滚动的对话 / 窗口缩放 / 面板自身变高都要重新贴回徽标。 */
+      useEffect(() => {
+        if (!usageOpen) return undefined
+        place()
+        const onReflow = () => place()
+        window.addEventListener('resize', onReflow)
+        /** capture：对话列表在自己容器里滚动时不冒泡，只在捕获阶段能听到。 */
+        window.addEventListener('scroll', onReflow, true)
+        const observer = typeof ResizeObserver === 'function' && panelRef.current !== null
+          ? new ResizeObserver(onReflow)
+          : null
+        if (observer !== null && panelRef.current !== null) observer.observe(panelRef.current)
+        return () => {
+          window.removeEventListener('resize', onReflow)
+          window.removeEventListener('scroll', onReflow, true)
+          observer?.disconnect()
+        }
+      }, [usageOpen, place])
+
+      /**
+       * 关闭：Escape、外部按下。徽标自己的按钮**不算**外部（见下）：开合只由
+       * 它的 `onClick` 决定，否则点徽标会「先被这里关掉、再被 onClick 打开」。
+       */
+      useEffect(() => {
+        if (!usageOpen) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            setUsageOpen(false)
+          }
+        }
+        const onPointerDown = (event) => {
+          const target = event.target
+          /**
+           * 徽标自身的点击不算「外部」：开合只由徽标的 `onClick` 决定。
+           * 不能用「徽标 onPointerDown 置标记、监听里消费」——本监听挂在 document
+           * 的**捕获**阶段，先于 React 在根容器派发的 onPointerDown 执行，
+           * 标记永远是旧值（旧实现：点徽标关不掉，点外面第一次被吞）。
+           */
+          if (target instanceof Node && (buttonRef.current?.contains(target) ?? false)) return
+          if (target instanceof Node && (panelRef.current?.contains(target) ?? false)) return
+          setUsageOpen(false)
+        }
+       document.addEventListener('keydown', onKey, true)
+       document.addEventListener('pointerdown', onPointerDown, true)
+       return () => {
+         document.removeEventListener('keydown', onKey, true)
+         document.removeEventListener('pointerdown', onPointerDown, true)
+       }
+     }, [usageOpen])
+
+      /**
+       * 焦点：打开时移进面板（Portal 挂在 body 末尾，「刷新」在 Tab 序里排在
+       * 发送按钮之后，键盘用户得绕一整圈），关闭时还给徽标 —— 否则焦点落在
+      * 已被移除的节点上，退回 body。
+      * 顺带兜一个「开着却没东西可显示」的状态：模型切走（`mine → false`）。
+      * ⚠ 这里**不能**引用 `shown` / `shownAccountId`：它们在早退之后才算出来，
+      * 早退之前读会触发 TDZ `ReferenceError`（测试「未选中时不渲染」抓到过）。
+      */
+     useEffect(() => {
+       if (!usageOpen) return undefined
+        if (!mine) {
+         setUsageOpen(false)
+         return undefined
+       }
+       panelRef.current?.focus?.()
+       return () => {
+         /** 只在焦点还留在面板里时才收回，外部点击别处时不抢。 */
+         if (panelRef.current?.contains?.(document.activeElement)) buttonRef.current?.focus?.()
+       }
+      }, [usageOpen, mine])
+
+     if (!mine) return null
 
       const routed = routing?.lastRouted ?? undefined
 
@@ -1914,12 +2330,22 @@ window.__ModuleLoader__.load({
         const hit = accountsById.find((entry) => entry.accountId === accountId)
         return typeof hit?.usedRatio === 'number' ? hit.usedRatio : null
       }
+      /**
+       * 弹窗标题行的身份（1.0.14）：「● htbjs398 #1 · bigmodel」的序号 / 渠道 / 是否启用。
+       * 三个来源（钉定 / 真实派发 / 预览）都按 accountId 回 `accounts[]` 取，保证与
+       * 设置页卡片同一份数据；老后端不带这些字段时各自为 `undefined`，标题行只显示渠道兜底。
+       */
+      const identityOf = (accountId) => {
+        const hit = accountId === undefined ? undefined : accountsById.find((entry) => entry.accountId === accountId)
+        return { index: hit?.index, channel: hit?.channel, enabled: hit?.enabled }
+      }
       const routedAccount =
         routed !== undefined && (!pinned || routed.accountId === pinnedAccountId)
           ? {
               nickname: routed.nickname,
               modelId: routed.modelId,
               usedRatio: ratioOf(routed.accountId),
+              ...identityOf(routed.accountId),
               source: 'routed',
             }
           : undefined
@@ -1930,6 +2356,7 @@ window.__ModuleLoader__.load({
               modelId: '',
               usedRatio:
                 typeof routing.preview.usedRatio === 'number' ? routing.preview.usedRatio : null,
+              ...identityOf(routing.preview.accountId),
               source: 'preview',
             }
           : undefined
@@ -1938,6 +2365,7 @@ window.__ModuleLoader__.load({
             nickname: pinnedEntry.nickname,
             modelId: routedAccount?.modelId ?? '',
             usedRatio: ratioOf(pinnedAccountId),
+            ...identityOf(pinnedAccountId),
             source: 'pinned',
           }
         : undefined
@@ -2027,7 +2455,8 @@ window.__ModuleLoader__.load({
             outcome === 'failed' || shownQuota?.source === 'failed'
               ? '余额接口暂不可用（面板数字可能滞后）'
               : '',
-            '点击立即刷新',
+            /** 1.0.14：点击改为开 / 关用量弹窗；刷新挪进弹窗（打开时也会自动拉一次）。 */
+            '点击查看用量',
           ].filter(Boolean).join(' · ')
 
       const checkNow = () => {
@@ -2159,6 +2588,74 @@ window.__ModuleLoader__.load({
         ring,
       )
 
+      /**
+       * 弹窗显示的用量 = 徽标当前显示的那个账号（钉定 / 真实路由 / 预览三者取一）。
+       * `usage` 自带 `planName` / `expiresAt`，不必再翻 accounts 条目。
+       */
+      const shownUsage = accountsById.find((entry) => entry.accountId === shownAccountId)?.usage ?? null
+
+      /**
+       * 点击徽标 = 开 / 关弹窗。打开时顺带拉一次 `/routing`：轮询是 2 秒一次，
+       * 缓存 TTL 是 60 秒，绝大多数时候数据就是新的，这一下只是兜底。
+       */
+      const toggleUsage = () => {
+        if (usageOpen) {
+          setUsageOpen(false)
+          return
+        }
+        /** 没有可显示的账号（空池）就不开：否则 `aria-expanded=true` 却没有弹窗。 */
+        if (shown === undefined) return
+        setUsageOpen(true)
+        checkNow()
+      }
+
+      /**
+       * Portal 到 `document.body`；拿不到 `react-dom` 时降级为卡片内渲染
+       * （`position: fixed` 仍然成立，只是层级跟着卡片走）。
+       */
+      const usagePopover =
+        !usageOpen || shown === undefined
+          ? null
+          : (() => {
+              const panel = h(UsagePopover, {
+                nickname: shown.nickname,
+                /** 标题行「#序号 · 渠道」与状态点，与设置页账号卡片同一份数据。 */
+                index: shown.index,
+                channel: shown.channel,
+                enabled: shown.enabled,
+                usage: shownUsage,
+                ratio: shown.usedRatio,
+                /** 后端明确给出的未知原因；`usage` 有值时弹窗不读它。 */
+                unknownReason: shownUsage === null ? shownQuota?.usageUnknownReason : undefined,
+                busy: refreshing,
+                onRefresh: checkNow,
+                panelRef,
+                /**
+                 * `popPos` 由 effect 量出来，首帧还没有：先隐藏，避免以 `fixed`
+                 * 身份闪现在视口左上角再跳到徽标上方。
+                 *
+                 * ⚠ 只写位置，**不写宽度**。宽度永远由 CSS 的 `max-content` 决定（跟着内容走）。
+                 * 1.0.14 实机：这里曾把首帧量到的 `offsetWidth` 写死 —— 而首帧用量还没到、
+                 * 显示的是「用量加载中…」，量到的是一个很窄的宽度；用量到了、文字变长，
+                 * 面板却已被锁死在那个窄值上，两行说明被迫折成「GLM-」/「5.4」。
+                 * ResizeObserver 也救不了：它触发后 `place()` 量到的仍是那个被锁死的宽。
+                 * 不写宽度后：内容变宽 → 面板跟着变宽 → ResizeObserver 触发 → `place()`
+                 * 用新宽度重算 `left`，自动贴回徽标。贴边兜底由 CSS 的 `maxWidth` 实时保证。
+                 */
+                style: popPos === null
+                  ? { visibility: 'hidden', left: 0, top: 0 }
+                  : {
+                      left: popPos.left,
+                      ...(popPos.placement === 'above' ? { bottom: popPos.bottom } : { top: popPos.top }),
+                    },
+                arrowLeft: popPos?.arrowLeft,
+                label: `${shown.nickname} 用量`,
+              })
+              return createPortal !== null && typeof document !== 'undefined' && document.body !== undefined
+                ? createPortal(panel, document.body)
+              : panel
+            })()
+
       return h(
         'span',
         { style: wrapperStyle },
@@ -2169,15 +2666,20 @@ window.__ModuleLoader__.load({
             style: { ...buttonStyle, ...flashStyle },
             className: 'zsp-route',
             'data-state': state,
-            title: tooltip,
+            ref: buttonRef,
+            'data-popover': usageOpen ? 'open' : 'closed',
+            'aria-expanded': usageOpen,
+            'aria-haspopup': 'dialog',
+            title: usageOpen ? undefined : tooltip,
             'aria-label': shown !== undefined ? `${shown.nickname}。${tooltip}` : tooltip,
             'aria-busy': refreshing,
-            onClick: checkNow,
+            onClick: toggleUsage,
           },
           /** 圆环在左、账号名在右：与上下文使用量圆环同一几何与配色。 */
           quotaRing,
           h('span', { style: creditStyle }, label),
         ),
+        usagePopover,
       )
     }
 

@@ -3,6 +3,88 @@
 本文件记录**每次修复背后的宿主契约**。只看 diff 看不出「为什么不能改回去」，
 所以把约束与症状一起写下来。
 
+## 未发布 — 徽标点击弹出「账号用量」
+
+输入框右下角的账号徽标原本只能看：圆环是已用占比，但看不出「已用多少 / 总共多少」。
+现在点一下，徽标正上方弹出一个小面板，内容**与设置页账号卡片一模一样**：
+「● 账号名 #序号 · 渠道」、进度条、「剩余 x/y · 模型 · 到期（还多久）」。
+
+### 契约：`/routing` 新增 `usage`，未知一律 `null`
+
+圆环只有 `usedRatio`，反推不出原值（0.2 可能是 2000/1万，也可能是 2000万/1亿）。
+所以余额缓存（`balanceCacheEntryOf`）多存一份余额载荷的原值，
+`/routing` 的 `preview` 与 `accounts[]` 每项带 `usage`：
+`{ remaining, total, used, planName, expiresAt }`。
+
+**`usage` 为 `null` 表示未知**：还没拉到、企业版（上游不下发数字）、余额接口失败、
+账号没有任何额度桶（上游汇总成 `{ remaining: 0, total: 0 }`，那是「没查到桶」而不是
+「额度为零」）。前端此时**不编数字**，而是按 `quota.usageUnknownReason` 说清原因。
+余额接口失败后 `usage` 立刻回到 `null`，不保留上一次的原值，与面板「余额不可用」同一口径。
+
+### `quota.usageUnknownReason`：未知的原因必须明确给出，不能反推
+
+首版曾用 `quota.source` 反推：`source === 'upstream' && !usage` → 「企业版套餐不按 token 计量」。
+这是错的。`source` 只表达**缓存状态**（`pending` / `failed` / `upstream`），
+`upstream` 仅表示「余额拉到了」；企业版与「没有任何额度桶」的 `source` 完全相同。
+实机表现：设置页明明有额度（剩余 30172035/100000000），弹窗却说企业版。
+
+触发场景是**前端新、后端旧**：本插件装在 profile 的 `node_modules/` 下，而 DSH 的 HMR
+把 `/node_modules/` 路径整体排除（改动既不热替换也不进 pending 列表），用插件管理重载
+插件行只会重新执行 `apply()`，`import` 过的 `lib/*.js` 仍是 Node ESM 缓存里的旧模块。
+于是旧 `/routing` 不带 `usage` 字段、`source` 却是 `upstream`，正好落进那个反推。
+**换了后端模块必须重启宿主**，重载插件行不够。
+
+现在 `usageUnknownReason` 在写入余额缓存时就算好（那是唯一同时握有
+enterprise / remaining / total 的地方），随 `quota` 下发：
+`pending`（还没拉到）/ `failed`（余额接口拿不到）/ `enterprise`（上游明确说企业版）/
+`no-quota`（没有额度桶）/ `unavailable`（兜底）。前端只认这个字段：
+后端没给原因时显示中性的「暂未取到用量」，**任何情况下都不再显示成企业版**。
+
+### 弹窗的几条宿主约束
+
+- **Portal 到 `document.body`**：徽标在输入框卡片里，卡片有 `overflow` 裁切与层叠上下文，
+  弹窗若留在卡片内会被截掉。`react-dom` 取不到时降级为卡片内渲染。
+- **位置在 effect 里量**：首帧先 `visibility: hidden`，量完再显示，避免闪在视角左上角。
+  徽标靠右下角，面板默认向上弹，上方放不下才向下；左右夹在视口内，
+  箭头始终对准徽标中心（面板被视口推离时箭头跟着偏移）。
+- **hooks 全在早退之前**：徽标「未选中本插件模型」时返回 `null`，
+  弹窗相关的 state / ref / effect 都声明在这之前，切换模型不会多调或少调 hook。
+- **内容与设置页账号卡片同源**（实机反馈后重做，首版的「已用 120万 / 全部 300万」大字版已废弃）：
+  标题行直接用 `zsp-row` / `zsp-dot` / `zsp-name` / `zsp-muted`，进度条**就是设置页那个
+  `QuotaMeter` 组件**（画剩余占比、原值 `剩余 x/y`、带相对到期时长），不另写一份样式 ——
+  抄的那份迟早会漂移。面板位置仍以徽标中轴对称弹在上方，内容本身左对齐（与卡片一致）；
+  「刷新」是右上角的图标按钮，不挤内容行。「已用 x%」写进 dialog 的可读名称给读屏器
+  （`QuotaMeter` 没有 progressbar 语义，这是唯一出口）。
+- **`/routing` 补 `index / channel / enabled`**（`accounts[]` 与 `preview` 都带），供标题行使用。
+  渠道名与 `zcode_jwt` 住在同一个 JSON 列里，而 `/routing` 用的是**脱敏**的 `pool.list()`
+  —— 早期实现在那里读 `entry.credential?.login_channel`，永远是 `undefined`（zai 账号会被
+  前端兜底显示成 bigmodel）。现在 `SqliteStore.channels()` 用 SQLite 的 `json_extract`
+  在**数据库层**只取 `login_channel` 一个键：凭据不出库，2 秒轮询的脱敏接口也不必为此读进 jwt。
+- **外部点击关闭不依赖事件时序**：监听挂在 `document` 的捕获阶段，先于 React 在根容器
+  派发的 `onPointerDown` 执行。所以判定直接问 `buttonRef.current.contains(target)`，
+  徽标自己的点击交给 `onClick` —— 否则点徽标关不掉、点外面第一次会被吞。
+- **焦点**：打开时移进面板（Portal 在 body 末尾，键盘用户不必从文档末尾 Tab 回来），
+  关闭时还给徽标；焦点已被用户移到别处时不抢。「刷新」用 `aria-disabled` 而非 `disabled`，
+  busy 时不会失焦。
+- **百分比文案**：≥10% 取整，<10% 保留一位小数，非零但不足 0.1% 写 `<0.1%`
+  （`toFixed(1)` 会把它抹成「0.0%」，读成没用量）。
+
+### 测试
+
+`tests/client-panel.test.mjs` 的假 React 升级：`useRef` 返回稳定对象（`ref.current` 存得住）、
+`useEffect` 按 deps 执行（没变不重跑，重跑前先跑上一轮 cleanup）、最小假 DOM
+（`Node` 基类、收集监听器的 `document` / `window`、`activeElement`）、`fetch` / 定时器桩
+（轮询 effect 被 flush 时不会留下真 interval 把进程挂住）。
+新增用例覆盖：外部点击的时序、Escape、焦点进出、打开只多一次 `/routing` 读、
+`usageUnknownReason` 五种文案（含「旧后端响应：无 `usage`、`source=upstream` 不得说成企业版」的回归）、
+后端四种余额状态各自的原因字段、`total>0` 但 `used` 为 `null`（`Number(null) === 0` 的陷阱）、
+`<0.1%` 与进位边界、busy 态、标题行（`zai` 不被兜底成 bigmodel / 无 `index` 不编「#0」）、
+到期相对时长、dialog 可读名称里的已用占比、`/routing` 带 `index / channel / enabled` 且不带凭据字段。
+「与设置页同源」的用例做法：用导出的 `QuotaMeter` 按卡片的方式渲染同样四个字段，
+产物必须与弹窗里那段 `deepEqual`。
+做过突变检验的用例：「外部点击」「不得说成企业版」「渠道映射清空」「照抄 `QuotaMeter` 的样子自己画条」——
+还原旧实现它们都会变红。
+
 ## 1.1.0 — 多媒体处理方式、DSH 0.4.0-rc.1 激活修复与流式/工具调用正确性
 
 ### 多媒体处理方式

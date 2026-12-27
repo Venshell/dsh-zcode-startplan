@@ -249,3 +249,165 @@ test('/routing: 账号删除后额度缓存同步丢弃', withPool(async (pool) 
   assert.equal(after.body.accounts.length, 0)
   assert.equal(after.body.preview, null)
 }))
+
+/* ── 1.0.14 徽标用量弹窗：`/routing` 的 `accounts[].usage` ──────────────
+ * 弹窗要显示「已用 / 全部」的**原值**。光有 `usedRatio` 反推不出来
+ * （0.2 可能是 2000/1万，也可能是 2000万/1亿），所以后端把余额载荷的
+ * remaining / total / planName / expiresAt 原样带下来。
+ * 核心契约：**未知就是 `null`**，绝不能给 `{ used: 0, total: 0 }` —— 那会被读成「一点没用」。
+ * ─────────────────────────────────────────────────────────────────── */
+
+test('/routing: usage 带余额原值，used = total − remaining，与 usedRatio 自洽', withPool(async (pool) => {
+  const a = pool.add(credential('u'), '用量号').entry
+  const balance = {
+    remaining: 1_800_000,
+    total: 3_000_000,
+    planName: 'GLM Coding Pro',
+    expiresAt: Date.now() + 86_400_000,
+  }
+  const routes = makeManageRoutes({ pool, client: {}, fetchBalance: async () => balance, settings: {}, log: () => {} })
+  /** 第一次：缓存空 → usage 还是 null（不编数）。 */
+  const first = await call(routes, '/api/zcode-start-plan/routing')
+  assert.equal(first.body.accounts.find((entry) => entry.accountId === a.id).usage, null)
+  assert.equal(first.body.accounts.find((entry) => entry.accountId === a.id).quota.usageUnknownReason, 'pending', '缓存空 = 还没拉到')
+
+  /** 后台拉到后：原值齐全。 */
+  await settle()
+  const second = await call(routes, '/api/zcode-start-plan/routing')
+  const usage = second.body.accounts.find((entry) => entry.accountId === a.id).usage
+  assert.deepEqual(usage, {
+    remaining: 1_800_000,
+    total: 3_000_000,
+    used: 1_200_000,
+    planName: 'GLM Coding Pro',
+    expiresAt: balance.expiresAt,
+  })
+  /** 与圆环同一口径：徽标弹窗的百分比 = usedRatio。 */
+  const ratio = second.body.accounts.find((entry) => entry.accountId === a.id).usedRatio
+  assert.equal(ratio, usage.used / usage.total)
+  assert.equal(ratio, 0.4)
+}))
+
+test('/routing: 企业版余额 usage 为 null（上游不下发数字，不能记成 0）', withPool(async (pool) => {
+  const a = pool.add(credential('e'), '企业号').entry
+  const routes = makeManageRoutes({
+    pool,
+    client: {},
+    fetchBalance: async () => ({ enterprise: true, buckets: [], remaining: 0, total: 0 }),
+    settings: {},
+    log: () => {},
+  })
+  await call(routes, '/api/zcode-start-plan/routing')
+  await settle()
+  const res = await call(routes, '/api/zcode-start-plan/routing')
+  const entry = res.body.accounts.find((item) => item.accountId === a.id)
+  assert.equal(entry.usage, null, '企业版：usage 未知')
+  assert.equal(entry.usedRatio, null, '企业版：占比未知')
+  assert.equal(entry.quota.usageUnknownReason, 'enterprise', '企业版要明确说出来（这是唯一该显示「企业版」的情况）')
+  assert.equal(entry.quota.source, 'upstream', 'source 仍只表达缓存状态')
+}))
+
+test('/routing: 没有任何额度桶时 usage 为 null（{0,0} 是「没查到桶」，不是「额度为零」）', withPool(async (pool) => {
+  const a = pool.add(credential('n'), '无桶号').entry
+  const routes = makeManageRoutes({
+    pool,
+    client: {},
+    /** 上游对没有桶的账号汇总成 remaining:0 / total:0。 */
+    fetchBalance: async () => ({ enterprise: false, buckets: [], remaining: 0, total: 0 }),
+    settings: {},
+    log: () => {},
+  })
+  await call(routes, '/api/zcode-start-plan/routing')
+  await settle()
+  const res = await call(routes, '/api/zcode-start-plan/routing')
+  const entry = res.body.accounts.find((item) => item.accountId === a.id)
+  assert.equal(entry.usage, null, 'total 不是正数 → 未知，不能记成 { used: 0, total: 0 }')
+  assert.equal(entry.usedRatio, null, '占比同样未知（0/0 没有意义）')
+  assert.equal(entry.quota.usageUnknownReason, 'no-quota', '没桶 ≠ 企业版：必须明确区分')
+  assert.equal(entry.quota.source, 'upstream', 'source 与企业版时完全相同 —— 这正是不能从 source 反推的原因')
+}))
+
+test('/routing: 余额接口失败后 usage 回到 null（不保留上一次的原值）', withPool(async (pool) => {
+  const a = pool.add(credential('f'), '会失败的号').entry
+  let fail = false
+  const routes = makeManageRoutes({
+    pool,
+    client: {},
+    fetchBalance: async () => (fail ? undefined : { remaining: 5, total: 10 }),
+    settings: {},
+    log: () => {},
+  })
+  await call(routes, '/api/zcode-start-plan/routing')
+  await settle()
+  const ok = await call(routes, '/api/zcode-start-plan/routing')
+  assert.equal(ok.body.accounts.find((entry) => entry.accountId === a.id).usage.used, 5)
+  assert.equal(ok.body.accounts.find((entry) => entry.accountId === a.id).quota.usageUnknownReason, 'unavailable', 'usage 有值时这个字段无意义，但不得是企业版')
+
+  /**
+   * 接口挂了：面板已是「余额不可用」，弹窗不能还显示刚才的数字。
+   * 失败记录的 TTL 是 5 分钟，会盖掉仍在 60 秒内的成功记录。
+   */
+  fail = true
+  const routes2 = makeManageRoutes({ pool, client: {}, fetchBalance: async () => undefined, settings: {}, log: () => {} })
+  const failed = await call(routes2, '/api/zcode-start-plan/balance', { url: `/api/zcode-start-plan/balance?id=${a.id}` })
+  assert.equal(failed.body.ok, true)
+  assert.equal(failed.body.balance, null)
+  const after = await call(routes2, '/api/zcode-start-plan/routing')
+  assert.equal(after.body.accounts.find((entry) => entry.accountId === a.id).usage, null)
+  assert.equal(after.body.accounts.find((entry) => entry.accountId === a.id).quota.usageUnknownReason, 'failed')
+}))
+
+test('/routing: 多账号时每个账号各带各的 usage', withPool(async (pool) => {
+  const a = pool.add(credential('m1'), '甲').entry
+  const b = pool.add(credential('m2'), '乙').entry
+  const byId = new Map([
+    ['u-m1', { remaining: 75, total: 100 }],
+    ['u-m2', { remaining: 1_200_000, total: 3_000_000 }],
+  ])
+  /** `fetchBalance(credential)`：按凭据里的 user_id 分流。 */
+  const routes = makeManageRoutes({ pool, client: {}, fetchBalance: async (cred) => byId.get(cred.user_id), settings: {}, log: () => {} })
+  await call(routes, '/api/zcode-start-plan/routing')
+  await settle()
+  const res = await call(routes, '/api/zcode-start-plan/routing')
+  const usageOf = (id) => res.body.accounts.find((entry) => entry.accountId === id).usage
+  assert.equal(usageOf(a.id).used, 25)
+  assert.equal(usageOf(b.id).used, 1_800_000)
+  /** preview 也带（统一栏位还没派发时徽标显示 preview 账号）。 */
+  assert.equal(res.body.preview.accountId, res.body.accounts[0].accountId)
+  assert.deepEqual(res.body.preview.usage, usageOf(res.body.preview.accountId))
+}))
+
+test('/routing: 账号带 index / channel / enabled（弹窗标题行与设置页卡片同源），且不带凭据', withPool(async (pool) => {
+  const a = pool.add({ ...credential('m1'), login_channel: 'bigmodel' }, 'htbjs398').entry
+  const b = pool.add({ ...credential('m2'), login_channel: 'zai' }, 'cydikis3').entry
+  pool.setEnabled?.(b.id, false)
+  const routes = makeManageRoutes({
+    pool,
+    client: {},
+    fetchBalance: async (cred) => (cred.user_id === 'u-m1' ? { remaining: 25, total: 100 } : null),
+    settings: {},
+    log: () => {},
+  })
+  await call(routes, '/api/zcode-start-plan/routing')
+  await settle()
+  const res = await call(routes, '/api/zcode-start-plan/routing')
+  const [first, second] = res.body.accounts
+  /** 标题行「● htbjs398 #1 · bigmodel」的三个字段，与设置页卡片的 publicAccount 同口径。 */
+  assert.equal(first.index, 1, '序号 = 池内顺序（1 起），与设置页的 #1 一致')
+  assert.equal(first.channel, 'bigmodel')
+  assert.equal(first.enabled, true)
+  assert.equal(second.index, 2)
+  assert.equal(second.channel, 'zai')
+  assert.equal(second.enabled, pool.list().find((entry) => entry.id === b.id).enabled === true, 'enabled 与池内状态一致')
+  /** preview 也带同一组身份字段。 */
+  assert.equal(res.body.preview.index, res.body.accounts.findIndex((entry) => entry.accountId === res.body.preview.accountId) + 1)
+  assert.equal(res.body.preview.channel, first.channel)
+  /** `/routing` 每 2 秒轮询一次，是脱敏接口：绝不能带凭据或别的账号隐私字段。 */
+  for (const entry of res.body.accounts) {
+    for (const key of ['zcode_jwt', 'device_mid', 'user_id', 'credential', 'userIdTail', 'lastError', 'modelRateLimits']) {
+      assert.equal(key in entry, false, `accounts[] 不应带 ${key}`)
+    }
+  }
+  assert.equal('zcode_jwt' in res.body.preview, false)
+  assert.equal('userIdTail' in res.body.preview, false)
+}))
