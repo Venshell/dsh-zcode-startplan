@@ -15,6 +15,8 @@
 
 ## Issue 报告与建议
 
+- [HAN102300](https://github.com/HAN102300) — 报告 DSH 0.4.0-rc.1 下插件因硬依赖 `timer`（宿主已改名 `std:timer`）无法激活，并给出根因与修复方案（#32）。
+- [346865538](https://github.com/346865538) — 报告 API 路径图片被静默降级为占位文本，并提交修复 PR（#30、#31）。
 - [qzy207926](https://github.com/qzy207926) — 报告回退通道终止失败块未脱敏（#2）、额度用尽时仍发请求并长时间挂起（#4）。
 - [5464jmy](https://github.com/5464jmy) — 请求更新（#3），报告上游风控拦截（#5）与额度用尽报错（#9）。
 - [Aress001](https://github.com/Aress001) — 实测 0.2.2-rc.3 并报告 imageRequestTarget 缺失、probe 误报、last_error 不清空等缺陷（#6）。
